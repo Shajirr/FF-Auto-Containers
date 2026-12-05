@@ -406,6 +406,28 @@
       details.container-style > .style-controls {
         padding: 0 12px 12px 12px;
       }
+
+      .pause-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+
+      .pause-bar.paused #pauseState {
+        font-weight: bold;
+        color: #d70022;
+      }
+
+      .current-tab .tab-rule {
+        font-size: 12px;
+        margin-top: 4px;
+      }
+
+      .current-tab .tab-rule:empty {
+        display: none;
+      }
       @media (prefers-color-scheme: dark) {
         .existing-containers select {
           appearance: none;
@@ -428,10 +450,18 @@
     </style>
   </head>
   <body>
+    <div class="pause-bar">
+      <span id="pauseState"></span>
+      <button id="pauseToggle" class="secondary"></button>
+    </div>
+
     <div class="current-tab">
       <div class="url" id="currentUrl">Loading...</div>
       <div class="domain" id="currentDomain"></div>
       <div class="container" id="currentContainer"></div>
+      <div class="tab-rule" id="appliedRule"></div>
+      <div class="tab-rule" id="overrideInfo"></div>
+      <div class="tab-rule" id="exclusionState"></div>
     </div>
 
     <div class="pattern-input">
@@ -495,6 +525,6 @@
       </div>
       <button id="saveEdits" class="secondary">Save Edits</button>
     </div>
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

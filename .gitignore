@@ -3,5 +3,6 @@
 /src/
 /upload/
 /.idea/
+node_modules/
 *.txt
-compare.js
+.env

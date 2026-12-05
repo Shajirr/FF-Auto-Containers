@@ -1,7 +1,8 @@
-import { sortRules } from './sorting.js';
+import { isTempContainerName } from '../shared/constants.js';
+import { sortRules } from '../shared/sorting.js';
 import { fetchFavicon, recordFaviconFromTab } from './favicons.js';
 import { getTabHistory, setTabHistory, synchronizedUpdateHistory, clearTabHistory } from './tabHistory.js';
-import { getDomain, getContainerForDomain, checkOverrideRules } from './containerRules.js';
+import { getDomain, getIsolationKey, getContainerForDomain, checkOverrideRules } from '../shared/containerRules.js';
 import { createTempContainer, getTempContainers, startDeletionTimer, cancelDeletionTimer } from './tempContainers.js';
 
 let DEBUG = false;
@@ -27,8 +28,17 @@ const trackerTabDomains = new Map();
 let isRecordingHops = false;
 // Boolean to track if favicons should be saved for visited domains
 let saveVisitedFavicons = false;
+// Whether pages of the same site (e.g. login.example.com and example.com) count as one
+// domain for isolation (Options setting); otherwise each hostname is its own domain
+let isolateBySite = false;
+// Whether container switching is paused (popup toggle): tabs are then left in the
+// container they open in, while their URLs are still tracked
+let paused = false;
 // Array to store history menu IDs
 let historyMenuIds = [];
+
+// Isolation key of an URL: its domain, or its site when isolating by site
+const isolationKey = (url) => getIsolationKey(url, isolateBySite);
 
 // Domain isolation exclusion tracking
 const excludedTabs = new Set(); // all excluded tabs (perm + temp)
@@ -56,8 +66,10 @@ function resetProcessingCount(tabId) {
   tabProcessingCount.delete(tabId);
 }
 
-// Records cross-domain navigations
-async function recordDomainHop(fromDomain, toDomain) {
+// Records a cross-domain navigation of a tab as { time, from, to, containerName }.
+// containerName is the tab's permanent container at the time of the hop (null for the
+// default and temporary containers), so the Options page can offer an override rule for it.
+async function recordDomainHop(fromDomain, toDomain, tabId) {
   if (!isRecordingHops) return; // Only record when tracker is explicitly started
   if (!toDomain || fromDomain === toDomain) return; // Skip matching domains or blank URLs
 
@@ -65,19 +77,39 @@ async function recordDomainHop(fromDomain, toDomain) {
     // Get existing domain hops
     const { domainHops = [] } = await browser.storage.local.get('domainHops');
 
-    const timestamp = new Date().toLocaleTimeString([], { hour12: false });
-    const formattedFrom = fromDomain || '(new tab)';
+    const tab = await browser.tabs.get(tabId).catch(() => null);
+    const container = tab?.cookieStoreId
+      ? await browser.contextualIdentities.get(tab.cookieStoreId).catch(() => null)
+      : null;
+    const containerName = container && !isTempContainerName(container.name) ? container.name : null;
 
-    // Log format: [time] domain1 -> domain2
-    const logEntry = `[${timestamp}] ${formattedFrom} ➔ ${toDomain}`;
+    const entry = {
+      time: new Date().toLocaleTimeString([], { hour12: false }),
+      from: fromDomain || '(new tab)',
+      to: toDomain,
+      containerName,
+    };
 
-    domainHops.push(logEntry); // Append chronologically
+    domainHops.push(entry); // Append chronologically
     if (domainHops.length > 50) domainHops.shift(); // Keep last 50 entries
 
     await browser.storage.local.set({ domainHops });
-    logDebug(`[Domain Hop Tracker] Entry recorded: ${logEntry}`);
+    logDebug('[Domain Hop Tracker] Entry recorded:', entry);
   } catch (error) {
     console.error('[Domain Hop Tracker] Failed to write domain hop entry:', error);
+  }
+}
+
+// Shows a red "off" badge on the toolbar button while container switching is paused, and
+// says so in the button's tooltip. Tab-specific badges ("EX" of excluded tabs) take
+// precedence in their tabs.
+async function updatePausedBadge() {
+  try {
+    await browser.browserAction.setBadgeText({ text: paused ? 'off' : '' });
+    await browser.browserAction.setBadgeBackgroundColor({ color: '#FF0000' }); // Red
+    await browser.browserAction.setTitle({ title: paused ? 'Auto Containers (Paused)' : 'Auto Containers' });
+  } catch (error) {
+    console.error('Error updating paused badge', error);
   }
 }
 
@@ -86,7 +118,9 @@ async function updateTabBadge(tabId) {
   try {
     const isExcluded = excludedTabs.has(tabId);
     if (!isExcluded) {
-      await browser.browserAction.setBadgeText({ text: '', tabId: tabId });
+      // null removes the tab-specific badge, so the tab shows the global one (paused state)
+      await browser.browserAction.setBadgeText({ text: null, tabId: tabId });
+      await browser.browserAction.setBadgeBackgroundColor({ color: null, tabId: tabId });
       return;
     }
 
@@ -134,6 +168,9 @@ function clearTabExclusionTimer(tabId) {
   }
 }
 
+// Whether replaceTab() replaced the tab: it returns the original tab when it doesn't
+const wasReplaced = (tab, result) => Boolean(result) && result.id !== tab.id;
+
 // Replace a tab with a new one in a temporary or permanent container
 // targetCookieStoreId: optional pre-resolved container ID; skips getContainerForDomain if provided
 async function replaceTab(tab, newUrl = null, targetCookieStoreId = null) {
@@ -167,7 +204,7 @@ async function replaceTab(tab, newUrl = null, targetCookieStoreId = null) {
     ? await browser.contextualIdentities.get(tab.cookieStoreId).catch(() => null)
     : null;
   const containerName = container ? container.name : tab.cookieStoreId === 'firefox-default' ? 'Default' : 'unknown';
-  const isTempContainer = container && /^tmp_\d+$/.test(container.name);
+  const isTempContainer = container && isTempContainerName(container.name);
   logDebug(
     `replaceTab: Tab ${originalTabId}, URL: ${targetUrl}, container: ${containerName} (${tab.cookieStoreId}), isTemp: ${isTempContainer}`,
   );
@@ -285,6 +322,15 @@ browser.storage.onChanged.addListener((changes, namespace) => {
       saveVisitedFavicons = changes.saveVisitedFavicons.newValue ?? false;
       logDebug('Save visited favicons changed to:', saveVisitedFavicons);
     }
+    if (changes.isolateBySite) {
+      isolateBySite = changes.isolateBySite.newValue ?? false;
+      logDebug('Isolate by site changed to:', isolateBySite);
+    }
+    if (changes.paused) {
+      paused = changes.paused.newValue ?? false;
+      logDebug('Paused changed to:', paused);
+      updatePausedBadge();
+    }
   }
 });
 
@@ -309,6 +355,13 @@ browser.tabs.onActivated.addListener(async (activeInfo) => {
 
 // Handle new tab creation
 browser.tabs.onCreated.addListener(async (tab) => {
+  // A new tab waits in pendingTabs for its first URL (handleNewTab). It is registered
+  // before the first await: the tab's first page request (webRequest.onBeforeRequest) can
+  // arrive while this listener still runs, and handling it removes the tab from pendingTabs.
+  if (!processingTabs.has(tab.id) && !addonCreatedTabs.has(tab.id)) {
+    pendingTabs.add(tab.id);
+  }
+
   // Track cookieStoreId so it's available after the tab is removed
   if (tab.cookieStoreId) {
     tabCookieStoreIds.set(tab.id, tab.cookieStoreId);
@@ -325,11 +378,17 @@ browser.tabs.onCreated.addListener(async (tab) => {
     // and Firefox naturally keeps the new tab in the opener's container
   }
 
+  if (paused) {
+    logDebug(`Paused: leaving new tab ${tab.id} in its container`);
+    pendingTabs.delete(tab.id);
+    return;
+  }
+
   const container = tab.cookieStoreId
     ? await browser.contextualIdentities.get(tab.cookieStoreId).catch(() => null)
     : null;
   const containerName = container ? container.name : 'unknown';
-  const isTempContainer = container && /^tmp_\d+$/.test(container.name);
+  const isTempContainer = container && isTempContainerName(container.name);
   logDebug(
     `Tab created: ${tab.id}, URL: ${tab.url}, openerTabId: ${tab.openerTabId}, container: ${containerName} (${tab.cookieStoreId}), isTemp: ${isTempContainer}`,
   );
@@ -345,6 +404,12 @@ browser.tabs.onCreated.addListener(async (tab) => {
     return;
   }
 
+  // The tab's first page request was already handled while this listener waited
+  if (!pendingTabs.has(tab.id)) {
+    logDebug(`Tab ${tab.id} was already handled by its first request`);
+    return;
+  }
+
   // Handle blank tabs - prevent domain contamination while preserving tab restoration
   if ((tab.url === 'about:blank' || tab.url === 'about:newtab') && !tab.openerTabId) {
     const isDefaultContainer = !tab.cookieStoreId || tab.cookieStoreId === 'firefox-default';
@@ -355,8 +420,8 @@ browser.tabs.onCreated.addListener(async (tab) => {
     const hasNonBlankTitle = tab.title && tab.title !== 'New Tab' && tab.title !== '';
 
     if (hasNonBlankTitle) {
+      // Stays in pendingTabs: handled when its URL is known
       logDebug(`Blank tab ${tab.id} appears to be a restored tab (title: "${tab.title}"), deferring to URL update`);
-      pendingTabs.add(tab.id);
       return;
     }
 
@@ -385,7 +450,11 @@ browser.tabs.onCreated.addListener(async (tab) => {
         }
       }
 
+      // A page request that started meanwhile has handled the tab
+      if (shouldMoveToNewContainer && !pendingTabs.has(tab.id)) return;
+
       if (shouldMoveToNewContainer) {
+        pendingTabs.delete(tab.id);
         logDebug(`Blank tab ${tab.id} needs new container: ${reason}`);
         if (!incrementProcessingCount(tab.id)) {
           console.error(`Skipping processing of tab ${tab.id} due to infinite loop protection`);
@@ -415,15 +484,15 @@ browser.tabs.onCreated.addListener(async (tab) => {
       }
     }
 
-    // Blank tab is safe - in default container or in empty/fresh temp container
+    // Blank tab is safe - in default container or in empty/fresh temp container.
+    // Its later navigations are handled as navigations, not as a new tab.
     logDebug(
       `Blank tab ${tab.id} is safe in ${isDefaultContainer ? 'default' : 'clean temp'} container, leaving as-is`,
     );
-    return;
+    pendingTabs.delete(tab.id);
   }
 
-  // For all other tabs, defer handling until URL is available
-  pendingTabs.add(tab.id);
+  // All other tabs stay in pendingTabs until their URL is available
 });
 
 // Handle tab updates
@@ -551,7 +620,7 @@ browser.webNavigation.onBeforeNavigate.addListener(
 
           // Record the hop if there's a valid transition
           if (oldDomain && oldDomain !== newDomain) {
-            await recordDomainHop(oldDomain, newDomain);
+            await recordDomainHop(oldDomain, newDomain, tabId);
           }
 
           // Update the state for this tab so chained redirects are tracked accurately
@@ -562,27 +631,64 @@ browser.webNavigation.onBeforeNavigate.addListener(
       }
     }
 
-    // Main container-related logic
-    try {
-      // Check if tab is excluded from domain isolation
-      if (excludedTabs.has(tabId)) {
-        logDebug(`Tab ${tabId} is excluded from domain isolation, skipping navigation handling`);
-        const newUrl = details.url;
-        tabUrls.set(tabId, newUrl); // Still update stored URL for tracking
-
-        // Update badge to ensure it shows after navigation
-        await updateTabBadge(tabId);
-        return;
-      }
-
-      // Call shared container logic
-      await handleContainerChangeOnNavigation(tabId, details.url);
-    } catch (error) {
-      console.error(`Error in onBeforeNavigate core logic for tab ${tabId}:`, error);
+    // The container of the page is decided by its request (webRequest.onBeforeRequest below)
+    if (excludedTabs.has(tabId)) {
+      // Update badge to ensure it shows after navigation
+      await updateTabBadge(tabId);
     }
   },
   { url: [{ schemes: ['http', 'https'] }] },
 );
+
+// Page requests (main frame) whose container was already decided. A redirect keeps the id
+// of the request it continues, so only the first request of a navigation is checked.
+const checkedRequests = new Set();
+/** @type {browser.webRequest.RequestFilter} */
+const PAGE_REQUESTS = { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] };
+
+// Decides the container of a page before its request is sent. When the tab has to move to
+// another container, the request is cancelled and the page opens in a replacement tab, so
+// neither the request nor the cookies of its response reach the container the tab leaves.
+browser.webRequest.onBeforeRequest.addListener(
+  async (details) => {
+    const { tabId, url, requestId } = details;
+    if (tabId < 0 || checkedRequests.has(requestId)) return {};
+    checkedRequests.add(requestId);
+
+    try {
+      if (paused || addonCreatedTabs.has(tabId)) return {};
+
+      if (excludedTabs.has(tabId)) {
+        logDebug(`Tab ${tabId} is excluded from domain isolation, skipping navigation handling`);
+        pendingTabs.delete(tabId);
+        tabUrls.set(tabId, url); // Still update stored URL for tracking
+        return {};
+      }
+
+      let replaced;
+      if (pendingTabs.has(tabId)) {
+        // First page of a new tab (tab.url may still be about:blank at this point)
+        pendingTabs.delete(tabId);
+        const tab = await browser.tabs.get(tabId).catch(() => null);
+        replaced = tab ? await handleNewTab({ ...tab, url }) : false;
+      } else {
+        replaced = await handleContainerChangeOnNavigation(tabId, url);
+      }
+
+      if (replaced) logDebug(`Cancelled request for ${url} in tab ${tabId}: page opened in a replacement tab`);
+      return replaced ? { cancel: true } : {};
+    } catch (error) {
+      console.error(`Error deciding the container for a request in tab ${tabId}:`, error);
+      return {};
+    }
+  },
+  PAGE_REQUESTS,
+  ['blocking'],
+);
+
+const forgetRequest = (details) => checkedRequests.delete(details.requestId);
+browser.webRequest.onCompleted.addListener(forgetRequest, PAGE_REQUESTS);
+browser.webRequest.onErrorOccurred.addListener(forgetRequest, PAGE_REQUESTS);
 
 // Handle tab removal to clean up
 browser.tabs.onRemoved.addListener(async (tabId) => {
@@ -605,7 +711,7 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
 
   if (cookieStoreId) {
     const container = await browser.contextualIdentities.get(cookieStoreId).catch(() => null);
-    if (container && /^tmp_\d+$/.test(container.name)) {
+    if (container && isTempContainerName(container.name)) {
       const tabs = await browser.tabs.query({ cookieStoreId });
       if (tabs.length === 0) {
         startDeletionTimer(cookieStoreId);
@@ -616,8 +722,10 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
   logDebug(`Tab ${tabId} removed${wasPermanent ? ' (was permanent exclusion)' : ''}`);
 });
 
-// Centralized function that decides whether to replace the tab when domain changes
-// Called from onBeforeNavigate (preferred) and as fallback from onUpdated
+// Centralized function that decides whether to replace the tab when domain changes.
+// Called before the page request is sent (webRequest.onBeforeRequest) and as fallback
+// from onUpdated for navigations without a request (e.g. pages restored from the
+// back-forward cache). Returns whether the tab was replaced.
 async function handleContainerChangeOnNavigation(tabId, newUrl) {
   // Skip empty URLs
   if (!newUrl) return;
@@ -626,6 +734,11 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
   // These cannot be moved between containers anyway.
   if (newUrl.startsWith('about:') || newUrl.startsWith('chrome:') || newUrl.startsWith('resource:')) {
     logDebug(`Ignoring privileged URL: ${newUrl}`);
+    return;
+  }
+
+  if (paused) {
+    tabUrls.set(tabId, newUrl); // Keep tracking, so navigation after resuming compares correctly
     return;
   }
 
@@ -655,7 +768,8 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
   processingTabs.add(tabId);
 
   try {
-    const newDomain = getDomain(newUrl);
+    // "Domains" below are isolation keys: hostnames, or sites when isolating by site
+    const newDomain = isolationKey(newUrl);
     if (!newDomain) return;
 
     // Synchronously get currentUrl from the map before the next 'await' (getContainerForDomain) to prevent race conditions.
@@ -668,13 +782,13 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
       currentUrl = tab.url === newUrl ? '' : tab.url;
     }
 
-    const currentDomain = getDomain(currentUrl);
+    const currentDomain = isolationKey(currentUrl);
     logDebug(`Domain comparison - Current: ${currentDomain} (from ${currentUrl}), New: ${newDomain} (from ${newUrl})`);
 
     const currentContainer = tab.cookieStoreId
       ? await browser.contextualIdentities.get(tab.cookieStoreId).catch(() => null)
       : null;
-    const isTempContainer = currentContainer && /^tmp_\d+$/.test(currentContainer.name);
+    const isTempContainer = currentContainer && isTempContainerName(currentContainer.name);
 
     // If the tab is currently isolated, check if the override list permits this container hop
     let isOverrideAllowed = false;
@@ -703,7 +817,7 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
     if (tab.openerTabId) {
       const openerTab = await browser.tabs.get(tab.openerTabId).catch(() => null);
       if (openerTab) {
-        const openerDomain = getDomain(openerTab.url);
+        const openerDomain = isolationKey(openerTab.url);
         const openerContainerId = openerTab.cookieStoreId;
         const openerConflictsWithRule = targetContainerId && openerContainerId !== targetContainerId;
         if (
@@ -716,8 +830,8 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
             logDebug(
               `Replacing tab ${tabId} with opener's container for same domain ${newDomain}: ${openerContainerId}`,
             );
-            await replaceTab(tab, newUrl, openerContainerId);
-            return; // Return early: don't update tabUrls for a dead tab
+            // Return early: don't update tabUrls for a dead tab
+            return wasReplaced(tab, await replaceTab(tab, newUrl, openerContainerId));
           } else {
             logDebug(`Tab ${tabId} already in correct opener container for domain ${newDomain}: ${tab.cookieStoreId}`);
             if (isTempContainer) {
@@ -762,10 +876,10 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
       // Tab is currently in a Container (Temporary or Permanent)
       // Case 3: Domain changed and containers should be different
       if (newDomain !== currentDomain) {
-        // Handle session restore (currentDomain is null)
-        if (currentDomain === null) {
-          // If previous domain is unknown, only replace if a rule explicitly
-          // conflicts with the current container.
+        // Previous domain unknown (no stored URL, e.g. a blank tab or a restored tab):
+        // only replace if a rule conflicts with the current container, or the tab is
+        // in a permanent container without a rule for the domain
+        if (!currentDomain) {
           if (targetContainerId && tab.cookieStoreId !== targetContainerId) {
             shouldReplace = true;
             reason = `session restore mismatch: tab is in ${tab.cookieStoreId} but rule requires ${targetContainerId}`;
@@ -803,8 +917,8 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
 
     if (shouldReplace) {
       logDebug(`Replacing tab ${tabId} for domain ${newDomain} (was ${currentDomain}): ${reason}`);
-      await replaceTab(tab, newUrl, targetContainerId);
-      return; // Return early so dead tab isn't put back into tabUrls
+      // Return early so dead tab isn't put back into tabUrls
+      return wasReplaced(tab, await replaceTab(tab, newUrl, targetContainerId));
     } else {
       logDebug(
         `Tab ${tabId} staying in current container for navigation from ${currentDomain} to ${newDomain}: ${tab.cookieStoreId}`,
@@ -820,8 +934,10 @@ async function handleContainerChangeOnNavigation(tabId, newUrl) {
   }
 }
 
-// Handle new tabs with available URL
+// Handle new tabs with available URL. Returns whether the tab was replaced.
 async function handleNewTab(tab) {
+  if (paused) return;
+
   // Skip if tab is excluded from domain isolation
   if (excludedTabs.has(tab.id)) {
     logDebug(`Tab ${tab.id} is excluded from domain isolation, skipping handleNewTab processing`);
@@ -847,11 +963,11 @@ async function handleNewTab(tab) {
 
   processingTabs.add(tab.id);
   try {
-    const newDomain = getDomain(tab.url);
+    const newDomain = isolationKey(tab.url);
     const currentContainer = tab.cookieStoreId
       ? await browser.contextualIdentities.get(tab.cookieStoreId).catch(() => null)
       : null;
-    const isTempContainer = currentContainer && /^tmp_\d+$/.test(currentContainer.name);
+    const isTempContainer = currentContainer && isTempContainerName(currentContainer.name);
     // Fetch opener tab once here so it's available for both the same-domain check below
     // and the final fallback condition, avoiding a redundant browser.tabs.get() call
     const openerTab = tab.openerTabId ? await browser.tabs.get(tab.openerTabId).catch(() => null) : null;
@@ -882,8 +998,7 @@ async function handleNewTab(tab) {
 
       if (targetContainerId && tab.cookieStoreId !== targetContainerId) {
         logDebug(`Replacing tab ${tab.id} with permanent container: ${targetContainerId}`);
-        await replaceTab(tab, tab.url);
-        return;
+        return wasReplaced(tab, await replaceTab(tab, tab.url));
       } else if (targetContainerId) {
         logDebug(`Tab ${tab.id} already in correct permanent container: ${targetContainerId}`);
         return;
@@ -891,31 +1006,38 @@ async function handleNewTab(tab) {
     }
     // Check if there's an opener tab and if domains match
     if (openerTab) {
-      const openerDomain = getDomain(openerTab.url);
+      const openerDomain = isolationKey(openerTab.url);
       const openerContainerId = openerTab.cookieStoreId;
       const openerContainer = openerContainerId
         ? await browser.contextualIdentities.get(openerContainerId).catch(() => null)
         : null;
       logDebug(`Opener domain: ${openerDomain}, New domain: ${newDomain}, Opener container: ${openerContainerId}`);
-      // Reuse opener's container if domains match and opener is not in default container
+      // Same domain as an opener outside the default container: a tab that starts in the
+      // opener's container stays there (normal link clicks). A tab that starts in another
+      // container (like "Open Link in New Container Tab", or another add-on opening it without
+      // a container) is isolated in a new temporary container instead.
       if (openerDomain === newDomain && openerContainerId && openerContainerId !== 'firefox-default') {
+        let replaced = false;
         if (tab.cookieStoreId !== openerContainerId) {
-          logDebug(`Replacing tab ${tab.id} with opener's container: ${openerContainerId}`);
-          await replaceTab(tab, tab.url);
+          logDebug(
+            `Tab ${tab.id} has the same domain as its opener but not its container ` +
+              `${openerContainerId}: replacing with a new temporary container`,
+          );
+          replaced = wasReplaced(tab, await replaceTab(tab, tab.url));
         } else {
           logDebug(`Tab ${tab.id} already in correct opener container: ${openerContainerId}`);
         }
         // If opener's container is temporary, restart its deletion timer
-        if (openerContainer && /^tmp_\d+$/.test(openerContainer.name)) {
+        if (openerContainer && isTempContainerName(openerContainer.name)) {
           startDeletionTimer(openerContainerId);
         }
-        return;
+        return replaced;
       }
     }
     // If no permanent container or opener match, assign a new temporary container
-    if (!isTempContainer || (openerTab && getDomain(tab.url) !== getDomain(openerTab.url))) {
+    if (!isTempContainer || (openerTab && isolationKey(tab.url) !== isolationKey(openerTab.url))) {
       logDebug(`Replacing tab ${tab.id} with temporary container`);
-      await replaceTab(tab, tab.url);
+      return wasReplaced(tab, await replaceTab(tab, tab.url));
     } else {
       logDebug(`Tab ${tab.id} already in a suitable temporary container: ${tab.cookieStoreId}`);
       if (isTempContainer) {
@@ -932,7 +1054,12 @@ browser.runtime.onMessage.addListener(async (message) => {
   try {
     logDebug('Received message:', message);
 
-    if (message.action === 'excludeTab') {
+    if (message.action === 'getExclusionState') {
+      return {
+        excluded: excludedTabs.has(message.tabId),
+        permanent: permanentExclusions.has(message.tabId),
+      };
+    } else if (message.action === 'excludeTab') {
       const tabId = message.tabId;
       if (!excludedTabs.has(tabId) || !permanentExclusions.has(tabId)) {
         // Make sure it becomes / stays permanent
@@ -1013,15 +1140,28 @@ browser.runtime.onMessage.addListener(async (message) => {
     debugMode: false,
     isRecordingHops: false,
     saveVisitedFavicons: false,
+    isolateBySite: false,
+    paused: false,
   });
   DEBUG = result.debugMode;
   isRecordingHops = result.isRecordingHops;
   saveVisitedFavicons = result.saveVisitedFavicons;
+  isolateBySite = result.isolateBySite;
+  paused = result.paused;
+  await updatePausedBadge();
 
   logDebug('Auto Containers background script loaded');
   logDebug('Debug mode set to:', DEBUG);
   logDebug('Hop tracking set to:', isRecordingHops);
   logDebug('Save visited favicons set to:', saveVisitedFavicons);
+
+  // Tabs open before startup (browser start, add-on update or restart) produce no creation
+  // events: store their URLs and containers, so their next navigation is compared with the
+  // page they show. Values stored by events that already arrived are kept.
+  for (const tab of await browser.tabs.query({})) {
+    if (!tabCookieStoreIds.has(tab.id) && tab.cookieStoreId) tabCookieStoreIds.set(tab.id, tab.cookieStoreId);
+    if (!tabUrls.has(tab.id) && /^https?:/.test(tab.url || '')) tabUrls.set(tab.id, tab.url);
+  }
 
   // Create main context menu with submenu
   browser.contextMenus.create({
@@ -1111,6 +1251,7 @@ browser.contextMenus.onShown.addListener(async (info, tab) => {
     // Labelling: Index 0 is the current page
     const title = (i === 0 ? '[Current] ' : '') + (item.title || item.url).substring(0, 50);
 
+    /** @type {browser.contextMenus._CreateCreateProperties} */
     const menuItemOptions = {
       id: id,
       parentId: 'history-submenu', // Parented to the sub-menu

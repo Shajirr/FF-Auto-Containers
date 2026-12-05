@@ -179,6 +179,36 @@
         overflow-x: hidden;
       }
 
+      .hop-list {
+        max-height: 300px;
+        overflow-y: auto;
+        padding-left: 0;
+        margin: 0 0 15px 0;
+        list-style: none;
+        font-family: monospace;
+        font-size: 12px;
+      }
+
+      .hop-list li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 3px 0;
+      }
+
+      .hop-list button {
+        font-family: system-ui, sans-serif;
+        font-size: 11px;
+        white-space: nowrap;
+      }
+
+      /* Rule tester */
+      #ruleTestResult {
+        margin-top: 6px;
+        white-space: pre-line;
+      }
+
       #auto-save-error {
         color: #d70022; /* Firefox Red */
         font-weight: bold;
@@ -291,6 +321,14 @@ accounts.google.com, Gmail, YouTube"
       ></textarea>
     </p>
 
+    <h3>Rule Tester</h3>
+    <div>
+      Check which rule applies to a URL, using the rules above (unsaved edits included).<br />
+      <input type="text" id="ruleTestUrl" placeholder="https://example.com/page" style="width: 70%; margin-top: 5px" />
+      <button id="ruleTestButton">Test</button>
+      <div id="ruleTestResult"></div>
+    </div>
+
     <h3>Domain Hop Tracker</h3>
     <p>
       Use this to record domain changes during navigation/redirects<br />
@@ -299,9 +337,10 @@ accounts.google.com, Gmail, YouTube"
 
     <dialog id="hopLogModal">
       <h3 style="margin-top: 0">Domain hop recording results</h3>
-      <p>Copy any required intermediary domains to your Override Rules.</p>
-      <textarea id="hopLogResult" readonly style="height: 250px; margin-bottom: 15px"></textarea>
+      <p>Add any required intermediary domains to your Override Rules.</p>
+      <ul id="hopLogList" class="hop-list"></ul>
       <div style="text-align: right">
+        <button id="copyHopsBtn">Copy as text</button>
         <button id="closeModalBtn">Close</button>
       </div>
     </dialog>
@@ -333,6 +372,17 @@ accounts.google.com, Gmail, YouTube"
         <span>Random icon</span>
       </label>
     </div>
+    <p>
+      <label>
+        <input type="checkbox" data-setting="isolateBySite" />
+        Treat a domain and all its subdomains as one site
+        <span
+          title="When enabled, moving between pages of one site (e.g. example.com, login.example.com and mail.example.com) keeps the tab in its container, also for links opened in new tabs. When off, each subdomain is isolated separately. Container rules are not affected: a rule for login.example.com still applies only there."
+          style="margin-left: 4px; cursor: help"
+          >ⓘ
+        </span>
+      </label>
+    </p>
     <p>
       <label>
         <input type="checkbox" data-setting="showNotifications" />

@@ -1,0 +1,6 @@
+[test]
+# Test files live in tests/. Tests that drive a real Firefox set their own timeouts
+# (setDefaultTimeout in the test file).
+root = "tests"
+# Closes the Firefox shared by all test files after the last one
+preload = ["./tests/setup.js"]

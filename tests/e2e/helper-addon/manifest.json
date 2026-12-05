@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "name": "AC test helper",
+  "version": "1.0",
+  "description": "Test-only add-on: creates containers and tabs for the tests and reports tab state",
+
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ac-test-helper@tests"
+    }
+  },
+
+  "permissions": ["tabs", "cookies", "contextualIdentities", "sessions", "<all_urls>"]
+}

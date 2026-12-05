@@ -1,20 +1,19 @@
+import { COLORS, ICONS, isTempContainerName } from '../shared/constants.js';
+import { findMatchingRule, findOverrideContainers } from '../shared/containerRules.js';
+
 let DEBUG = false; // default fallback
+const debugPrefix = '[AC] [Popup]';
 
 function logDebug(...args) {
-  if (DEBUG) console.log(...args);
+  if (DEBUG) console.log(debugPrefix, ...args);
 }
 
-// Listen for storage changes
+// Follow the Options page's debug setting
 browser.storage.onChanged.addListener((changes, namespace) => {
-  if (namespace === 'local' && changes.DEBUG) {
-    DEBUG = changes.DEBUG.newValue ?? false;
+  if (namespace === 'local' && changes.debugMode) {
+    DEBUG = changes.debugMode.newValue ?? false;
   }
 });
-
-// Firefox contextual identity colors and icons
-const COLORS = ['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar'];
-// prettier-ignore
-const ICONS = ['fingerprint', 'briefcase', 'dollar', 'cart', 'vacation', 'gift', 'food', 'fruit', 'pet', 'tree', 'chill', 'circle', 'fence'];
 
 async function refreshUrlBar(currentTab) {
   try {
@@ -32,9 +31,63 @@ async function refreshUrlBar(currentTab) {
   }
 }
 
+// Pause / resume button: while paused, the add-on leaves all tabs in their containers
+async function initPauseToggle() {
+  const bar = document.querySelector('.pause-bar');
+  const state = document.getElementById('pauseState');
+  const toggle = document.getElementById('pauseToggle');
+  let { paused } = await browser.storage.local.get({ paused: false });
+
+  const render = () => {
+    bar.classList.toggle('paused', paused);
+    state.textContent = paused ? 'Container switching paused' : 'Container switching active';
+    toggle.textContent = paused ? 'Resume' : 'Pause';
+  };
+  render();
+
+  toggle.addEventListener('click', async () => {
+    paused = !paused;
+    await browser.storage.local.set({ paused });
+    logDebug('Paused set to:', paused);
+    render();
+  });
+}
+
+// Shows the container rule and override rules that apply to the tab's URL, and whether the
+// tab is excluded from domain isolation
+async function showTabRules(tab) {
+  const { rules = '', overrideRules = '' } = await browser.storage.local.get(['rules', 'overrideRules']);
+
+  const rule = findMatchingRule(tab.url, rules);
+  let ruleText;
+  if (!rule) {
+    ruleText = 'No rule: isolated in a temporary container';
+  } else if (rule.containerName === '#Default') {
+    ruleText = `Rule: ${rule.pattern} → no container`;
+  } else if (rule.containerName === '#Ignore') {
+    ruleText = `Rule: ${rule.pattern} → ignored, the container is not changed`;
+  } else {
+    ruleText = `Rule: ${rule.pattern} → ${rule.containerName}`;
+  }
+  document.getElementById('appliedRule').textContent = ruleText;
+
+  const allowed = findOverrideContainers(tab.url, overrideRules);
+  document.getElementById('overrideInfo').textContent =
+    allowed.length > 0 ? `Override rules allow staying in: ${allowed.join(', ')}` : '';
+
+  const exclusion = await browser.runtime
+    .sendMessage({ action: 'getExclusionState', tabId: tab.id })
+    .catch(() => null);
+  document.getElementById('exclusionState').textContent = exclusion?.excluded
+    ? `Excluded from domain isolation (${exclusion.permanent ? 'permanent' : 'temporary'})`
+    : '';
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
-  const result = await browser.storage.local.get({ DEBUG: false });
-  DEBUG = result.DEBUG;
+  const result = await browser.storage.local.get({ debugMode: false });
+  DEBUG = result.debugMode;
+
+  await initPauseToggle();
 
   // Get current tab info
   const tabs = await browser.tabs.query({ active: true, currentWindow: true });
@@ -80,7 +133,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (currentTab.cookieStoreId && currentTab.cookieStoreId !== 'firefox-default') {
     try {
       const container = await browser.contextualIdentities.get(currentTab.cookieStoreId);
-      isTempContainer = /^tmp_\d+$/.test(container.name);
+      isTempContainer = isTempContainerName(container.name);
       containerInfo = `Container: ${container.name}${isTempContainer ? ' (temporary)' : ''}`;
       currentContainerColor = container.color;
       currentContainerIcon = container.icon;
@@ -98,6 +151,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     convertSection.style.display = 'none';
   }
   document.getElementById('currentContainer').textContent = containerInfo;
+
+  await showTabRules(currentTab);
+  // Rules added or edited from the popup update the shown rule
+  browser.storage.onChanged.addListener((changes, namespace) => {
+    if (namespace === 'local' && (changes.rules || changes.overrideRules)) showTabRules(currentTab);
+  });
 
   // Get pattern input and suggestion buttons
   const patternInput = document.getElementById('patternName');
@@ -219,7 +278,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let currentTabContainer = null;
   try {
     const identities = await browser.contextualIdentities.query({});
-    const permanentContainers = identities.filter((identity) => !/^tmp_\d+$/.test(identity.name));
+    const permanentContainers = identities.filter((identity) => !isTempContainerName(identity.name));
     const { containerStyles = {} } = await browser.storage.local.get('containerStyles');
 
     permanentContainers.forEach((container) => {
@@ -344,7 +403,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (convertTempContainer) {
         // Check if container name matches an existing permanent container
         const identities = await browser.contextualIdentities.query({});
-        const existingContainer = identities.find((c) => c.name === containerName && !/^tmp_\d+$/.test(c.name));
+        const existingContainer = identities.find((c) => c.name === containerName && !isTempContainerName(c.name));
 
         if (existingContainer) {
           showMessage('Cannot convert temp container: a permanent container with this name already exists', 'error');
@@ -354,7 +413,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Get the current temp container to rename
         if (currentTab.cookieStoreId && currentTab.cookieStoreId !== 'firefox-default') {
           const currentContainer = await browser.contextualIdentities.get(currentTab.cookieStoreId).catch(() => null);
-          if (currentContainer && /^tmp_\d+$/.test(currentContainer.name)) {
+          if (currentContainer && isTempContainerName(currentContainer.name)) {
             targetContainerId = currentTab.cookieStoreId;
             shouldSaveStyles = true;
           }
@@ -507,7 +566,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const relatedRulesSection = document.getElementById('relatedRulesSection');
     const relatedRulesList = document.getElementById('relatedRulesList');
 
-    if (!currentContainer || /^tmp_\d+$/.test(currentContainer.name)) {
+    if (!currentContainer || isTempContainerName(currentContainer.name)) {
       relatedRulesSection.style.display = 'none';
       return;
     }

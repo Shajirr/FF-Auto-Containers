@@ -1,4 +1,6 @@
-import { deduplicateRules, mergeOverrideRules } from './sorting.js';
+import { COLORS, ICONS, isTempContainerName } from '../shared/constants.js';
+import { findMatchingRule, findOverrideContainers, getDomain } from '../shared/containerRules.js';
+import { deduplicateRules, mergeOverrideRules } from '../shared/sorting.js';
 
 // --- Constants & State ---
 
@@ -12,26 +14,9 @@ function logDebug(...args) {
 const DEFAULTS = Object.freeze({
   showNotifications: true,
   saveVisitedFavicons: false,
+  isolateBySite: false,
   debugMode: false,
 });
-
-// Firefox contextual identity colours and icons
-const COLORS = ['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar'];
-const ICONS = [
-  'fingerprint',
-  'briefcase',
-  'dollar',
-  'cart',
-  'vacation',
-  'gift',
-  'food',
-  'fruit',
-  'pet',
-  'tree',
-  'chill',
-  'circle',
-  'fence',
-];
 
 // Single cached DOM registry
 let dom = {};
@@ -55,8 +40,14 @@ function createDOM() {
     // Domain hop tracking elements
     toggleTrackerBtn: document.getElementById('toggleTrackerBtn'),
     hopLogModal: document.getElementById('hopLogModal'),
-    hopLogResult: document.getElementById('hopLogResult'),
+    hopLogList: document.getElementById('hopLogList'),
+    copyHopsBtn: document.getElementById('copyHopsBtn'),
     closeModalBtn: document.getElementById('closeModalBtn'),
+
+    // Rule tester elements
+    ruleTestUrl: document.getElementById('ruleTestUrl'),
+    ruleTestButton: document.getElementById('ruleTestButton'),
+    ruleTestResult: document.getElementById('ruleTestResult'),
 
     // Elements for temp container style
     colorGrid: document.getElementById('colorGrid'),
@@ -193,7 +184,7 @@ document.addEventListener('input', (e) => {
 async function updateContainerCounts() {
   try {
     const identities = await browser.contextualIdentities.query({});
-    const tempCount = identities.filter((identity) => /^tmp_\d+$/.test(identity.name)).length;
+    const tempCount = identities.filter((identity) => isTempContainerName(identity.name)).length;
     const totalCount = identities.length;
     const permCount = totalCount - tempCount;
 
@@ -289,9 +280,106 @@ async function initStylingControls() {
   });
 }
 
+// Describes which rule applies to a URL with the given rules: the container a tab with the
+// URL opens in, and the containers override rules allow it to stay in
+function describeRuleTest(input, rulesText, overrideRulesText) {
+  const text = input.trim();
+  // Addresses without a scheme (example.com/page) are read as https:// URLs
+  const url = /^[a-z][a-z\d+.-]*:/i.test(text) ? text : `https://${text}`;
+  let valid = false;
+  try {
+    valid = ['http:', 'https:'].includes(new URL(url).protocol) && Boolean(getDomain(url));
+  } catch {
+    // invalid URL
+  }
+  if (!valid) return 'Enter a web address, e.g. https://example.com/page';
+
+  const rule = findMatchingRule(url, rulesText);
+  const lines = [];
+  if (!rule) {
+    lines.push('No matching rule: opens in a new temporary container');
+  } else if (rule.containerName === '#Default') {
+    lines.push(`Rule "${rule.pattern}": opens without a container`);
+  } else if (rule.containerName === '#Ignore') {
+    lines.push(`Rule "${rule.pattern}": ignored, stays in the container it opens in`);
+  } else {
+    lines.push(`Rule "${rule.pattern}": opens in container "${rule.containerName}"`);
+  }
+
+  const allowed = findOverrideContainers(url, overrideRulesText);
+  if (allowed.length > 0) lines.push(`Override rules allow staying in: ${allowed.join(', ')}`);
+  return lines.join('\n');
+}
+
+function initRuleTester() {
+  const runTest = () => {
+    dom.ruleTestResult.textContent = describeRuleTest(
+      dom.ruleTestUrl.value,
+      dom.containerRules.value,
+      dom.overrideRules.value,
+    );
+  };
+  dom.ruleTestButton.addEventListener('click', runTest);
+  dom.ruleTestUrl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runTest();
+  });
+}
+
+// Text form of a recorded hop. Entries are { time, from, to, containerName } objects;
+// entries recorded as plain strings are shown as they are.
+function hopToText(hop) {
+  if (typeof hop === 'string') return hop;
+  return `[${hop.time}] ${hop.from} ➔ ${hop.to}${hop.containerName ? ` (in ${hop.containerName})` : ''}`;
+}
+
+// Adds an override rule that allows `domain` to stay in `containerName`, merged with the
+// stored override rules (the textarea follows through the storage change listener)
+async function addOverrideRule(domain, containerName) {
+  const { overrideRules = '' } = await browser.storage.local.get('overrideRules');
+  const merged = mergeOverrideRules([overrideRules.trim(), `${domain}, ${containerName}`].filter(Boolean).join('\n'));
+  await browser.storage.local.set({ overrideRules: merged });
+  try {
+    await browser.runtime.sendMessage({ action: 'sortRules' });
+  } catch (error) {
+    console.warn('Rule sorting error:', error);
+  }
+}
+
+// Fills the hop dialog: one line per hop, with an "Allow" button for hops in a permanent
+// container
+function renderHopList(domainHops) {
+  dom.hopLogList.replaceChildren();
+  if (domainHops.length === 0) {
+    const item = document.createElement('li');
+    item.textContent = 'No domain hops detected during this tracking session.';
+    dom.hopLogList.append(item);
+    return;
+  }
+  for (const hop of domainHops) {
+    const item = document.createElement('li');
+    const text = document.createElement('span');
+    text.textContent = hopToText(hop);
+    item.append(text);
+
+    if (typeof hop === 'object' && hop.containerName) {
+      const button = document.createElement('button');
+      button.textContent = `Allow ${hop.to} in ${hop.containerName}`;
+      button.title = `Adds the override rule "${hop.to}, ${hop.containerName}"`;
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        await addOverrideRule(hop.to, hop.containerName);
+        button.textContent = 'Added to Override Rules';
+      });
+      item.append(button);
+    }
+    dom.hopLogList.append(item);
+  }
+}
+
 // Domain hop tracking
 async function initHopTracker() {
-  let { trackingActive = false } = await browser.storage.local.get('isRecordingHops');
+  let { isRecordingHops: trackingActive = false } = await browser.storage.local.get('isRecordingHops');
+  let shownHops = [];
 
   function updateTrackerButtonUI() {
     if (trackingActive) {
@@ -318,12 +406,16 @@ async function initHopTracker() {
       // Stop tracking: disable flag, fetch results, and show modal
       await browser.storage.local.set({ isRecordingHops: false });
       const { domainHops = [] } = await browser.storage.local.get('domainHops');
-
-      dom.hopLogResult.value =
-        domainHops.length > 0 ? domainHops.join('\n') : 'No domain hops detected during this tracking session.';
-
+      shownHops = domainHops;
+      renderHopList(domainHops);
       dom.hopLogModal.showModal();
     }
+  });
+
+  dom.copyHopsBtn.addEventListener('click', async () => {
+    await navigator.clipboard.writeText(shownHops.map(hopToText).join('\n'));
+    dom.copyHopsBtn.textContent = 'Copied';
+    setTimeout(() => (dom.copyHopsBtn.textContent = 'Copy as text'), 2000);
   });
 
   dom.closeModalBtn.addEventListener('click', () => dom.hopLogModal.close());
@@ -684,6 +776,7 @@ async function initOptions() {
   await updateContainerCounts();
   await initStylingControls();
   await initHopTracker();
+  initRuleTester();
   initFaviconImporter();
   await initRules();
 }

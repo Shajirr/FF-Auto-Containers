@@ -1,3 +1,5 @@
+import { getPublicSuffix } from './publicSuffix.js';
+
 export { sortRules, extractBaseDomain, deduplicateRules, mergeOverrideRules };
 
 let DEBUG = false;
@@ -7,37 +9,18 @@ function logDebug(...args) {
   if (DEBUG) console.log(debugPrefix, ...args);
 }
 
-// Sync debug setting from storage on initialization
-browser.storage.local.get({ debugMode: false }).then((result) => {
+// Sync the debug setting from storage. Outside an add-on (unit tests) there is no storage.
+globalThis.browser?.storage?.local.get({ debugMode: false }).then((result) => {
   DEBUG = result.debugMode;
 });
-
-// Listen for storage changes
-browser.storage.onChanged.addListener((changes, namespace) => {
-  if (namespace === 'local') {
-    if (changes.debugMode !== undefined) {
-      DEBUG = changes.debugMode.newValue ?? false;
-    }
+globalThis.browser?.storage?.onChanged.addListener((changes, namespace) => {
+  if (namespace === 'local' && changes.debugMode !== undefined) {
+    DEBUG = changes.debugMode.newValue ?? false;
   }
 });
 
 // Helper function to extract base domain for grouping
 function extractBaseDomain(domain) {
-  // List of common multi-part TLDs (extend as needed)
-  const multiPartTlds = [
-    'co.uk',
-    'org.uk',
-    'gov.uk',
-    'ac.uk',
-    'com.au',
-    'net.au',
-    'org.au',
-    'co.jp',
-    'ne.jp',
-    'com.br',
-    // Add more as needed
-  ];
-
   // Normalize input: lowercase, remove www., and trim
   let normalized = domain
     .toLowerCase()
@@ -63,8 +46,8 @@ function extractBaseDomain(domain) {
       `Checking *.pattern: original="${originalPattern}", normalized="${normalized}", parts=${parts.length}, isTldOnly check...`,
     );
 
-    // Check if it's just a TLD (single part) or a multi-part TLD
-    const isTldOnly = parts.length === 1 || (parts.length === 2 && multiPartTlds.includes(normalized));
+    // Check if it's just a public suffix (like *.com, *.co.uk, *.github.io)
+    const isTldOnly = parts.length === 1 || getPublicSuffix(normalized) === normalized;
 
     logDebug(`  -> isTldOnly=${isTldOnly}`);
 
@@ -83,18 +66,9 @@ function extractBaseDomain(domain) {
     return normalized || domain;
   }
 
-  // Find the TLD by checking multi-part TLDs first, then single-part
-  //let tld = parts[parts.length - 1]; // Default to last part
-  let tldLength = 1;
-
-  // Check if the last two parts form a multi-part TLD
-  if (parts.length >= 2) {
-    const potentialMultiTld = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-    if (multiPartTlds.includes(potentialMultiTld)) {
-      //tld = potentialMultiTld;
-      tldLength = 2;
-    }
-  }
+  // Number of labels of the public suffix (1 for com, 2 for co.uk)
+  const suffix = getPublicSuffix(normalized);
+  const tldLength = suffix ? suffix.split('.').length : 1;
 
   // Main domain is the part immediately before the TLD
   if (parts.length <= tldLength) {
@@ -106,6 +80,13 @@ function extractBaseDomain(domain) {
 
 // Function to check if one url pattern completely covers another one
 function patternCovers(pattern1, pattern2) {
+  // A domain-only pattern matches every path of its domains, so it covers a path pattern
+  // whose domain part it covers (google.com covers google.com/search)
+  if (!pattern1.includes('/') && pattern2.includes('/')) {
+    const domain2 = pattern2.split('/')[0];
+    return pattern1 === domain2 || patternCovers(pattern1, domain2);
+  }
+
   function patternToRegex(pattern) {
     let escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
     return escaped.replace(/\*/g, '.*');

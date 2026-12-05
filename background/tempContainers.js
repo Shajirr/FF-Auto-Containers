@@ -1,3 +1,5 @@
+import { COLORS, ICONS, isTempContainerName, TEMP_CONTAINER_PREFIX } from '../shared/constants.js';
+
 export { createTempContainer, getTempContainers, startDeletionTimer, cancelDeletionTimer };
 
 let DEBUG = false;
@@ -6,11 +8,6 @@ const debugPrefix = '[AC]';
 function logDebug(...args) {
   if (DEBUG) console.log(debugPrefix, ...args);
 }
-
-const COLORS = ['blue', 'turquoise', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'toolbar'];
-// prettier-ignore
-const ICONS = ['fingerprint', 'briefcase', 'dollar', 'cart', 'vacation',
-  'gift', 'food', 'fruit', 'pet', 'tree', 'chill', 'circle', 'fence'];
 
 // Map to store deletion timers for temporary containers
 const deletionTimers = new Map();
@@ -23,7 +20,7 @@ function getRandomItem(array) {
 // Function to create a new temporary container
 async function createTempContainer() {
   const num = await getNextContainerNumber();
-  const name = `tmp_${num}`;
+  const name = `${TEMP_CONTAINER_PREFIX}${num}`;
   logDebug('Creating temp container:', name);
 
   // Load default style
@@ -74,7 +71,7 @@ function cancelDeletionTimer(cookieStoreId) {
 // Function to get all temporary containers
 async function getTempContainers() {
   const identities = await browser.contextualIdentities.query({});
-  return identities.filter((identity) => /^tmp_\d+$/.test(identity.name));
+  return identities.filter((identity) => isTempContainerName(identity.name));
 }
 
 // Function to get the next available container number
