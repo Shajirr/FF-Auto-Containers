@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Temporary Containers Options</title>
-    <link rel="stylesheet" href="chrome://global/skin/in-content/common.css" />
+    <link rel="stylesheet" href="../shared/firefox-common.css" />
     <style>
       body {
         margin: 10px 20px;
@@ -247,79 +247,75 @@
     </p>
 
     <h3>Container Rules</h3>
-    <p>
-      Enter rules to assign domains or URL patterns to specific permanent containers.<br />
+    <p>Enter rules to assign domains or URL patterns to specific permanent containers.</p>
 
-      <details id="rules-instructions">
-        <summary>Show rule instructions / examples</summary>
-        <strong>Format:</strong><br />
-        <code>Pattern, Container name</code><br />
-        One rule per line.<br />
-        '*' wildcards are supported, matching any number of any characters
-        <br />
-        <br />
-        <strong>URL pattern examples:</strong><br />
-        <code>google.com, GL</code> - matches google.com URLs, except for subdomains.<br />
-        Won't match goole.co.uk, google.fr, etc.<br />
-        <code>google.*, GL</code> - matches google.com, goole.co.uk, google.fr, etc.<br />
-        <code>google.com/search, GoogleSearch</code> - matches google.com Search pages only<br />
-        <code>google.*/search, Search</code> - matches Google Search on any top-level domain<br />
-        <code>mail.google.com, Gmail</code> - matches Gmail subdomain specifically, will not match google.com<br />
-        <code>*.google.com, GL</code> - matches Google subdomains like mail.google.com or docs.google.com, will not
-        match google.com<br />
-        <code>*.google.*, GL</code> - matches all Google subdomains with any top-level domains, like docs.google.com or
-        mail.google.co.uk<br />
-        <br />
-        <strong>Rule priority:</strong> More specific patterns are checked first.<br />
-        <br />
-        <strong>Special rules / reserved container names:</strong><br /><br />
-        <strong>#Default</strong> - matched address will always open is the default Firefox container (same as no
-        container)<br />
-        <strong>#Ignore</strong> - addon does nothing, so matched address will open in the same container (or no
-        container) as the active tab.<br /><br />
-        <strong>Examples:</strong><br />
-        <code>example.com, #Default</code> - example.com will open in the default Firefox container (same as no
-        container)<br />
-        <code>example.com, #Ignore</code> - example.com will open in the same container as the active tab. If you are
-        currently on a tab in a container named "GL", and you click a link to "example.com", it will open in the "GL"
-        container.<br /><br />
-      </details>
+    <details id="rules-instructions">
+      <summary>Show rule instructions / examples</summary>
+      <strong>Format:</strong><br />
+      <code>Pattern, Container name</code><br />
+      One rule per line.<br />
+      '*' wildcards are supported, matching any number of any characters
+      <br />
+      <br />
+      <strong>URL pattern examples:</strong><br />
+      <code>google.com, GL</code> - matches google.com URLs, except for subdomains.<br />
+      Won't match goole.co.uk, google.fr, etc.<br />
+      <code>google.*, GL</code> - matches google.com, goole.co.uk, google.fr, etc.<br />
+      <code>google.com/search, GoogleSearch</code> - matches google.com Search pages only<br />
+      <code>google.*/search, Search</code> - matches Google Search on any top-level domain<br />
+      <code>mail.google.com, Gmail</code> - matches Gmail subdomain specifically, will not match google.com<br />
+      <code>*.google.com, GL</code> - matches Google subdomains like mail.google.com or docs.google.com, will not
+      match google.com<br />
+      <code>*.google.*, GL</code> - matches all Google subdomains with any top-level domains, like docs.google.com or
+      mail.google.co.uk<br />
+      <br />
+      <strong>Rule priority:</strong> More specific patterns are checked first.<br />
+      <br />
+      <strong>Special rules / reserved container names:</strong><br /><br />
+      <strong>#Default</strong> - matched address will always open is the default Firefox container (same as no
+      container)<br />
+      <strong>#Ignore</strong> - addon does nothing, so matched address will open in the same container (or no
+      container) as the active tab.<br /><br />
+      <strong>Examples:</strong><br />
+      <code>example.com, #Default</code> - example.com will open in the default Firefox container (same as no
+      container)<br />
+      <code>example.com, #Ignore</code> - example.com will open in the same container as the active tab. If you are
+      currently on a tab in a container named "GL", and you click a link to "example.com", it will open in the "GL"
+      container.<br /><br />
+    </details>
 
-      <textarea
-        id="containerRules"
-        placeholder="Enter rules, one per line, like:
+    <textarea
+      id="containerRules"
+      placeholder="Enter rules, one per line, like:
 youtube.com, YT
 google.com, GL"
-      ></textarea>
-    </p>
+    ></textarea>
 
     <h3>Override Rules</h3>
-    <p>
-      Enter override rules that allow tabs to say in their current container on domain change.<br />
-      <details id="override-instructions">
-        <summary>Show override rule instructions / examples</summary>
-        Override rules intercept navigation before standard rules, allowing tabs to stay in their current container on
-        domain change. Useful for cases when data must be transferred between different domains, like cross-domain login
-        flows.<br /><br />
-        <strong>Format:</strong><br />
-        <code>Pattern, Container 1, Container 2, ...</code><br />
-        One rule per line.<br />
-        A single rule can contain multiple containers, separated by commas.<br />
-        If a matched domain allows the tab's current container, the tab stays in that container.<br />
-        <br />
-        <strong>Examples:</strong><br />
-        <code>accounts.google.com, Gmail, YouTube</code> - if navigating to accounts.google.com, allow the tab to stay
-        in the Gmail or YouTube containers without isolating.<br />
-        <code>login.microsoftonline.com, Work, Personal</code> - prevents switching when logging into Microsoft if
-        already in Work or Personal containers.<br /><br />
-      </details>
+    <p>Enter override rules that allow tabs to say in their current container on domain change.</p>
+    <details id="override-instructions">
+      <summary>Show override rule instructions / examples</summary>
+      Override rules intercept navigation before standard rules, allowing tabs to stay in their current container on
+      domain change. Useful for cases when data must be transferred between different domains, like cross-domain login
+      flows.<br /><br />
+      <strong>Format:</strong><br />
+      <code>Pattern, Container 1, Container 2, ...</code><br />
+      One rule per line.<br />
+      A single rule can contain multiple containers, separated by commas.<br />
+      If a matched domain allows the tab's current container, the tab stays in that container.<br />
+      <br />
+      <strong>Examples:</strong><br />
+      <code>accounts.google.com, Gmail, YouTube</code> - if navigating to accounts.google.com, allow the tab to stay
+      in the Gmail or YouTube containers without isolating.<br />
+      <code>login.microsoftonline.com, Work, Personal</code> - prevents switching when logging into Microsoft if
+      already in Work or Personal containers.<br /><br />
+    </details>
 
-      <textarea
-        id="overrideRules"
-        placeholder="Enter override rules, one per line, like:
+    <textarea
+      id="overrideRules"
+      placeholder="Enter override rules, one per line, like:
 accounts.google.com, Gmail, YouTube"
-      ></textarea>
-    </p>
+    ></textarea>
 
     <h3>Rule Tester</h3>
     <div>
@@ -414,15 +410,13 @@ accounts.google.com, Gmail, YouTube"
     <br />
     <details>
       <summary>Import Favicons</summary>
-      <p>
-        Select a folder containing favicon images:
-        <ul>
-          <li><strong>Location:</strong> Files must be placed directly in the root of the selected folder (subfolders are ignored)</li>
-          <li><strong>Naming:</strong> Name files after their domain (e.g., <code>youtube.com.png</code>, <code>github.com.ico</code>)</li>
-          <li><strong>Formats:</strong> PNG, JPG, JPEG, ICO, GIF, or SVG</li>
-          <li><strong>Size limit:</strong> Maximum 100 KB per icon</li>
-        </ul>
-      </p>
+      <p>Select a folder containing favicon images:</p>
+      <ul>
+        <li><strong>Location:</strong> Files must be placed directly in the root of the selected folder (subfolders are ignored)</li>
+        <li><strong>Naming:</strong> Name files after their domain (e.g., <code>youtube.com.png</code>, <code>github.com.ico</code>)</li>
+        <li><strong>Formats:</strong> PNG, JPG, JPEG, ICO, GIF, or SVG</li>
+        <li><strong>Size limit:</strong> Maximum 100 KB per icon</li>
+      </ul>
       <p>
         <input type="file" id="folderUpload" webkitdirectory />
         <span id="folder-message" class="save-message"></span>

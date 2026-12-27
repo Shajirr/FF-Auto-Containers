@@ -1,7 +1,7 @@
 // The Options page, tested in real Firefox: the rule tester, and the domain hop tracker
 // (recording hops, and adding override rules from the hop dialog).
 
-import { afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import {afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test} from 'bun:test';
 import {
   createContainer,
   inAddon,
@@ -15,7 +15,7 @@ import {
   untilSingleTab,
   useFirefox,
 } from './firefox.js';
-import { HOOK_TIMEOUT, openLoaded, OVERRIDE_RULES, RULES, uniqueUrl } from './fixtures.js';
+import {HOOK_TIMEOUT, openLoaded, OVERRIDE_RULES, RULES, uniqueUrl} from './fixtures.js';
 
 setDefaultTimeout(30000);
 
@@ -36,7 +36,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetAddonState(session);
-  await setRules(session, { rules: RULES, overrideRules: OVERRIDE_RULES });
+  await setRules(session, {rules: RULES, overrideRules: OVERRIDE_RULES});
 }, HOOK_TIMEOUT);
 
 afterEach(async () => {
@@ -68,7 +68,9 @@ describe('rule tester', () => {
 
   test('reserved names: #Default and #Ignore', async () => {
     expect(await testUrl('http://default.test/')).toBe('Rule "default.test": opens without a container');
-    expect(await testUrl('http://ignore.test/')).toBe('Rule "ignore.test": ignored, stays in the container it opens in');
+    expect(await testUrl('http://ignore.test/')).toBe(
+      'Rule "ignore.test": ignored, stays in the container it opens in',
+    );
   });
 
   test('URL with an override rule: containers it may stay in', async () => {
@@ -89,7 +91,7 @@ describe('rule tester', () => {
 
 describe('domain hop tracker', () => {
   test('a hop from a tab in a permanent container is recorded with the container', async () => {
-    await setSettings(session, { isRecordingHops: true });
+    await setSettings(session, {isRecordingHops: true});
     const permA = await createContainer(session, 'Perm A');
     const tab = await openLoaded(session, uniqueUrl('perm-a.test'), permA);
     // The override rule keeps the tab in Perm A
@@ -107,8 +109,8 @@ describe('domain hop tracker', () => {
     await setSettings(session, {
       isRecordingHops: true,
       domainHops: [
-        { time: '12:00:00', from: 'perm-a.test', to: 'hop.test', containerName: 'Perm A' },
-        { time: '12:00:01', from: 'free-1.test', to: 'free-2.test', containerName: null },
+        {time: '12:00:00', from: 'perm-a.test', to: 'hop.test', containerName: 'Perm A'},
+        {time: '12:00:01', from: 'free-1.test', to: 'free-2.test', containerName: null},
         '[12:00:02] old.test ➔ entry.test',
       ],
     });
@@ -134,5 +136,39 @@ describe('domain hop tracker', () => {
     await until(async () => (await stored('overrideRules')).split('\n').includes('hop.test, Perm A'));
     expect((await stored('overrideRules')).split('\n')).toContain('shared.test, Perm A');
     await until(() => page.$eval('#overrideRules', (el) => el.value.includes('hop.test, Perm A')));
+  });
+});
+
+describe('styles', () => {
+  test('the Firefox in-content look is applied to the page and its controls', async () => {
+    await openOptions();
+    const styles = await page.evaluate(() => {
+      const style = (selector) => getComputedStyle(document.querySelector(selector));
+      const button = style('#saveButton');
+      const textarea = style('#containerRules');
+      return {
+        rootFontSize: style(':root').fontSize,
+        buttonRadius: button.borderRadius,
+        buttonMinHeight: button.minHeight,
+        buttonFontWeight: button.fontWeight,
+        textareaRadius: textarea.borderRadius,
+        checkboxWidth: style('#randomColor').width,
+      };
+    });
+    expect(styles).toEqual({
+      rootFontSize: '15px',
+      buttonRadius: '24px',
+      buttonMinHeight: '32px',
+      buttonFontWeight: '600',
+      textareaRadius: '12px',
+      checkboxWidth: '16px',
+    });
+  });
+
+  // A stray </p> (e.g. after a <p> that was implicitly closed by a block element) is parsed
+  // into an extra empty paragraph
+  test('the markup has no stray empty paragraphs', async () => {
+    await openOptions();
+    expect(await page.$$eval('p:empty', (paragraphs) => paragraphs.length)).toBe(0);
   });
 });
