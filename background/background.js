@@ -648,20 +648,17 @@ browser.webNavigation.onBeforeNavigate.addListener(
   {url: [{schemes: ['http', 'https']}]},
 );
 
-// Page requests (main frame) whose container was already decided. A redirect keeps the id
-// of the request it continues, so only the first request of a navigation is checked.
-const checkedRequests = new Set();
 /** @type {browser.webRequest.RequestFilter} */
 const PAGE_REQUESTS = {urls: ['http://*/*', 'https://*/*'], types: ['main_frame']};
 
 // Decides the container of a page before its request is sent. When the tab has to move to
 // another container, the request is cancelled and the page opens in a replacement tab, so
 // neither the request nor the cookies of its response reach the container the tab leaves.
+// Redirect targets are requested through this listener too, and are checked the same way.
 browser.webRequest.onBeforeRequest.addListener(
   async (details) => {
-    const {tabId, url, requestId} = details;
-    if (tabId < 0 || checkedRequests.has(requestId)) return {};
-    checkedRequests.add(requestId);
+    const {tabId, url} = details;
+    if (tabId < 0) return {};
 
     try {
       if (paused) return {};
@@ -670,9 +667,9 @@ browser.webRequest.onBeforeRequest.addListener(
         const createdUrl = addonTabUrls.get(tabId);
         addonTabUrls.delete(tabId);
         if (createdUrl && sameRequestUrl(createdUrl, url)) return {}; // the add-on's own load
-        // Another page is requested before the add-on's page has loaded (e.g. a URL entered
+        // Another page is requested before the add-on's page has loaded (a redirect, or a URL entered
         // while that page is still loading): checked like any navigation
-        logDebug(`Tab ${tabId} navigated to ${url} before its replacement page loaded`);
+        logDebug(`Tab ${tabId} requests ${url} before its replacement page loaded`);
         addonCreatedTabs.delete(tabId);
       }
 
@@ -714,10 +711,6 @@ function sameRequestUrl(a, b) {
     return a === b;
   }
 }
-
-const forgetRequest = (details) => checkedRequests.delete(details.requestId);
-browser.webRequest.onCompleted.addListener(forgetRequest, PAGE_REQUESTS);
-browser.webRequest.onErrorOccurred.addListener(forgetRequest, PAGE_REQUESTS);
 
 // Handle tab removal to clean up
 browser.tabs.onRemoved.addListener(async (tabId) => {

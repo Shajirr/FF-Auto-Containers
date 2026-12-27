@@ -7,10 +7,10 @@
 // The add-on moves a tab to another container by opening a replacement tab and closing the
 // original, so the tab id changes. Helpers therefore find tabs by URL, not by id.
 
-import { afterAll } from 'bun:test';
-import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import {afterAll} from 'bun:test';
+import {existsSync} from 'node:fs';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 
@@ -47,7 +47,7 @@ let sharedSession = null;
  * use. Pass the session to the other helpers.
  */
 export function useFirefox() {
-  sharedSession ??= launchFirefox({ dumpio: !!process.env.TEST_DUMPIO }).catch((error) => {
+  sharedSession ??= launchFirefox({dumpio: !!process.env.TEST_DUMPIO}).catch((error) => {
     sharedSession = null;
     throw error;
   });
@@ -64,7 +64,7 @@ export async function closeSharedFirefox() {
     await session.browser.close();
   } finally {
     session.server.stop(true);
-    await rm(session.profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    await rm(session.profileDir, {recursive: true, force: true, maxRetries: 10, retryDelay: 300});
   }
 }
 
@@ -74,7 +74,7 @@ export async function closeSharedFirefox() {
 if (!globalThis.__acGlobalTeardown) afterAll(closeSharedFirefox, LAUNCH_TIMEOUT);
 
 // Add-on settings that tests change, with the values resetAddonState() restores
-const DEFAULT_TEST_SETTINGS = { isolateBySite: false, paused: false, isRecordingHops: false, domainHops: [] };
+const DEFAULT_TEST_SETTINGS = {isolateBySite: false, paused: false, isRecordingHops: false, domainHops: []};
 
 /**
  * Brings Firefox and the add-on back to a clean state: closes all tabs except the ones open
@@ -94,14 +94,14 @@ export async function resetAddonState(session) {
     },
     session.keepTabIds,
   );
-  await setSettings(session, { ...DEFAULT_TEST_SETTINGS, rules: '', overrideRules: '' });
+  await setSettings(session, {...DEFAULT_TEST_SETTINGS, rules: '', overrideRules: ''});
 }
 
 /**
  * Launches Firefox with a new temporary profile, with a local test server as its HTTP
  * proxy, and installs the add-on under test plus the helper add-on.
  */
-async function launchFirefox({ dumpio = false } = {}) {
+async function launchFirefox({dumpio = false} = {}) {
   const executablePath = process.env.FIREFOX_BIN;
   if (!executablePath) {
     throw new Error('FIREFOX_BIN is not set: point it to a Firefox binary (see .env.example)');
@@ -142,7 +142,7 @@ async function launchFirefox({ dumpio = false } = {}) {
     await browser.installExtension(path.join(ROOT, 'tests', 'e2e', 'helper-addon'));
 
     const helper = await openExtensionPage(browser, HELPER_URL);
-    const session = { browser, profileDir, server, requests, helper, keepTabIds: [] };
+    const session = {browser, profileDir, server, requests, helper, keepTabIds: []};
     // Tabs open at this point (the initial tab and the helper page) survive resetAddonState
     session.keepTabIds = await inHelper(session, async () => {
       return (await browser.tabs.query({})).map((tab) => tab.id);
@@ -152,7 +152,7 @@ async function launchFirefox({ dumpio = false } = {}) {
   } catch (error) {
     await browser?.close().catch(() => {});
     server.stop(true);
-    await rm(profileDir, { recursive: true, force: true });
+    await rm(profileDir, {recursive: true, force: true});
     throw error;
   }
 }
@@ -170,11 +170,13 @@ export async function openExtensionPage(browser, url) {
 
 /** Loads a moz-extension:// page in an existing Puppeteer page (see openExtensionPage). */
 async function loadExtensionPage(page, url) {
-  page.goto(url, { timeout: 0 }).catch(() => {});
-  await until(() => page.evaluate(
-    (url) => location.href === url && document.readyState === 'complete' && typeof browser === 'object',
-    url,
-  ));
+  page.goto(url, {timeout: 0}).catch(() => {});
+  await until(() =>
+    page.evaluate(
+      (url) => location.href === url && document.readyState === 'complete' && typeof browser === 'object',
+      url,
+    ),
+  );
 }
 
 /**
@@ -183,7 +185,7 @@ async function loadExtensionPage(page, url) {
  */
 export async function openPopup(session, tabId) {
   const page = await session.browser.newPage();
-  await inHelper(session, (tabId) => browser.tabs.update(tabId, { active: true }), tabId);
+  await inHelper(session, (tabId) => browser.tabs.update(tabId, {active: true}), tabId);
   await loadExtensionPage(page, POPUP_URL);
   return page;
 }
@@ -213,25 +215,20 @@ export function setSettings(session, values) {
  * Stores the add-on's container rules and override rules (text with one rule per line).
  * The add-on reads rules from storage on every lookup, so they apply immediately.
  */
-export function setRules(session, { rules = '', overrideRules = '' }) {
-  return setSettings(session, { rules, overrideRules });
+export function setRules(session, {rules = '', overrideRules = ''}) {
+  return setSettings(session, {rules, overrideRules});
 }
 
 /** Excludes a tab from domain isolation, as the add-on's context menu item does. */
 export function excludeTab(session, tabId) {
-  return inAddon(
-    session,
-    (tabId) => browser.runtime.sendMessage({ action: 'excludeTab', tabId }),
-    tabId,
-  );
+  return inAddon(session, (tabId) => browser.runtime.sendMessage({action: 'excludeTab', tabId}), tabId);
 }
 
 /** Creates a container (contextual identity) and returns its cookieStoreId. */
 export function createContainer(session, name) {
   return inHelper(
     session,
-    async (name) => (await browser.contextualIdentities.create({ name, color: 'blue', icon: 'circle' }))
-      .cookieStoreId,
+    async (name) => (await browser.contextualIdentities.create({name, color: 'blue', icon: 'circle'})).cookieStoreId,
     name,
   );
 }
@@ -246,7 +243,7 @@ export const isBlank = (url) => ['about:blank', 'about:newtab', 'about:home'].in
 export function containersNamed(session, name) {
   return inHelper(
     session,
-    async (name) => (await browser.contextualIdentities.query({ name })).map((i) => i.cookieStoreId),
+    async (name) => (await browser.contextualIdentities.query({name})).map((i) => i.cookieStoreId),
     name,
   );
 }
@@ -258,22 +255,41 @@ export function containersNamed(session, name) {
  * cookieStoreId (default: no container), openerTabId, index, active (default: background).
  */
 export function openTab(session, url, options = {}) {
-  return inHelper(
-    session,
-    async (url, options) => (await browser.tabs.create({ url, ...options })).id,
-    url,
-    { cookieStoreId: DEFAULT_STORE, active: false, ...options },
-  );
+  return inHelper(session, async (url, options) => (await browser.tabs.create({url, ...options})).id, url, {
+    cookieStoreId: DEFAULT_STORE,
+    active: false,
+    ...options,
+  });
 }
 
 /** Loads a URL in an existing tab, as typing it into the address bar does. */
 export function navigateTab(session, tabId, url) {
-  return inHelper(session, (tabId, url) => browser.tabs.update(tabId, { url }), tabId, url);
+  return inHelper(session, (tabId, url) => browser.tabs.update(tabId, {url}), tabId, url);
+}
+
+/** Loads a URL in a tab from its page (location.href), as a link or a page script does. */
+export function navigateFromPage(session, tabId, url) {
+  return runInTab(session, tabId, `location.href = ${JSON.stringify(url)};`);
+}
+
+/** Runs code in the page of a tab, through a content script of the helper add-on. */
+export function runInTab(session, tabId, code) {
+  return inHelper(session, (tabId, code) => browser.tabs.executeScript(tabId, {code}), tabId, code);
+}
+
+/** Goes back one page in the session history of a tab, as the Back button does. */
+export function goBack(session, tabId) {
+  return inHelper(session, (tabId) => browser.tabs.goBack(tabId), tabId);
+}
+
+/** Goes forward one page in the session history of a tab, as the Forward button does. */
+export function goForward(session, tabId) {
+  return inHelper(session, (tabId) => browser.tabs.goForward(tabId), tabId);
 }
 
 /** Reloads a tab as F5 does, or as Ctrl+F5 does with bypassCache. */
-export function reloadTab(session, tabId, { bypassCache = false } = {}) {
-  return inHelper(session, (tabId, bypassCache) => browser.tabs.reload(tabId, { bypassCache }), tabId, bypassCache);
+export function reloadTab(session, tabId, {bypassCache = false} = {}) {
+  return inHelper(session, (tabId, bypassCache) => browser.tabs.reload(tabId, {bypassCache}), tabId, bypassCache);
 }
 
 /** Unloads a tab from memory; it stays open and loads again when reloaded or activated. */
@@ -290,25 +306,30 @@ export async function restartAddon(session) {
   const page = await openExtensionPage(session.browser, OPTIONS_URL);
   // Firefox closes the add-on's pages when it reloads, so this call may never complete
   page.evaluate(() => browser.runtime.reload()).catch(() => {});
-  await until(async () => {
-    const response = await inAddon(session, () => browser.runtime.sendMessage({ action: 'sortRules' }));
-    return response?.success;
-  }, { timeout: 20000 });
+  await until(
+    async () => {
+      const response = await inAddon(session, () => browser.runtime.sendMessage({action: 'sortRules'}));
+      return response?.success;
+    },
+    {timeout: 20000},
+  );
 }
 
 /** Closes a tab, then reopens it as "Reopen Closed Tab" does, and returns the reopened tab id. */
 export async function closeAndRestoreTab(session, tabId) {
-  const { url } = await inHelper(session, (tabId) => browser.tabs.get(tabId), tabId);
+  const {url} = await inHelper(session, (tabId) => browser.tabs.get(tabId), tabId);
   await inHelper(session, (tabId) => browser.tabs.remove(tabId), tabId);
   // Firefox lists a closed tab in recently closed ones only after a short delay
-  const sessionId = await until(() => inHelper(
-    session,
-    async (url) => {
-      const [closed] = await browser.sessions.getRecentlyClosed({ maxResults: 1 });
-      return closed?.tab?.url === url && closed.tab.sessionId;
-    },
-    url,
-  ));
+  const sessionId = await until(() =>
+    inHelper(
+      session,
+      async (url) => {
+        const [closed] = await browser.sessions.getRecentlyClosed({maxResults: 1});
+        return closed?.tab?.url === url && closed.tab.sessionId;
+      },
+      url,
+    ),
+  );
   return inHelper(session, async (sessionId) => (await browser.sessions.restore(sessionId)).tab.id, sessionId);
 }
 
@@ -322,20 +343,22 @@ export function listTabs(session) {
     session,
     async (keepIds) => {
       const tabs = (await browser.tabs.query({})).filter((tab) => !keepIds.includes(tab.id));
-      return Promise.all(tabs.map(async (tab) => {
-        const identity = await browser.contextualIdentities.get(tab.cookieStoreId).catch(() => null);
-        return {
-          id: tab.id,
-          url: tab.url,
-          status: tab.status,
-          discarded: tab.discarded,
-          cookieStoreId: tab.cookieStoreId,
-          containerName: identity ? identity.name : 'default',
-          index: tab.index,
-          windowId: tab.windowId,
-          active: tab.active,
-        };
-      }));
+      return Promise.all(
+        tabs.map(async (tab) => {
+          const identity = await browser.contextualIdentities.get(tab.cookieStoreId).catch(() => null);
+          return {
+            id: tab.id,
+            url: tab.url,
+            status: tab.status,
+            discarded: tab.discarded,
+            cookieStoreId: tab.cookieStoreId,
+            containerName: identity ? identity.name : 'default',
+            index: tab.index,
+            windowId: tab.windowId,
+            active: tab.active,
+          };
+        }),
+      );
     },
     session.keepTabIds,
   );
@@ -377,7 +400,7 @@ export function untilSingleBlankTab(session, predicate = () => true) {
 
 /** Text of the add-on's toolbar badge in this tab ('EX' for tabs excluded from isolation) */
 export function badgeText(session, tabId) {
-  return inAddon(session, (tabId) => browser.browserAction.getBadgeText({ tabId }), tabId);
+  return inAddon(session, (tabId) => browser.browserAction.getBadgeText({tabId}), tabId);
 }
 
 /**
@@ -388,7 +411,7 @@ export function badgeText(session, tabId) {
 export function clickInTab(session, tabId, selector) {
   return inHelper(
     session,
-    (tabId, code) => browser.tabs.executeScript(tabId, { code }),
+    (tabId, code) => browser.tabs.executeScript(tabId, {code}),
     tabId,
     `document.querySelector(${JSON.stringify(selector)}).click();`,
   );
@@ -396,11 +419,14 @@ export function clickInTab(session, tabId, selector) {
 
 /** Query parameter of test URLs: the served page then contains a link to its value */
 export const LINK_PARAM = 'link';
+/** Query parameter of test URLs: the response then redirects (302) to its value */
+export const REDIRECT_PARAM = 'redirect';
 
 /**
  * Serves a small HTML page for any request. Firefox uses it as its HTTP proxy (see
  * launchFirefox), so tests open real http:// URLs on any *.test host without network access.
  * With ?link=<url>, the page contains <a id="link" target="_blank"> pointing to that URL.
+ * With ?redirect=<url>, the response is a redirect to that URL instead of a page.
  * Every response sets a cookie (visit=<number>), and every request is added to `requests`
  * as { url, cookie }, so tests can tell from which cookie store a request came.
  */
@@ -411,11 +437,18 @@ function startServer(requests) {
     port: 0,
     fetch: (req) => {
       const url = new URL(req.url);
-      requests.push({ url: url.href, cookie: req.headers.get('cookie') ?? '' });
+      requests.push({url: url.href, cookie: req.headers.get('cookie') ?? ''});
+      const redirect = url.searchParams.get(REDIRECT_PARAM);
+      if (redirect) {
+        return new Response(null, {
+          status: 302,
+          headers: {Location: redirect, 'Set-Cookie': `visit=${++visits}; Path=/`},
+        });
+      }
       const link = url.searchParams.get(LINK_PARAM);
       const body = link ? `<a id="link" href="${Bun.escapeHTML(link)}" target="_blank">link</a>` : '';
       return new Response(`<!DOCTYPE html><title>${url.pathname}</title>${body}`, {
-        headers: { 'Content-Type': 'text/html', 'Set-Cookie': `visit=${++visits}; Path=/` },
+        headers: {'Content-Type': 'text/html', 'Set-Cookie': `visit=${++visits}; Path=/`},
       });
     },
   });
@@ -429,11 +462,11 @@ export function requestsFor(session, url) {
 
 /** Cookies stored for this URL in a container (cookie store) */
 export function cookiesIn(session, url, storeId) {
-  return inHelper(session, (url, storeId) => browser.cookies.getAll({ url, storeId }), url, storeId);
+  return inHelper(session, (url, storeId) => browser.cookies.getAll({url, storeId}), url, storeId);
 }
 
 /** Waits until fn() returns a truthy value (or stops throwing), and returns it. */
-export async function until(fn, { timeout = 10000, interval = 50 } = {}) {
+export async function until(fn, {timeout = 10000, interval = 50} = {}) {
   const deadline = Date.now() + timeout;
   let lastError;
   for (;;) {
