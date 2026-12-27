@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Auto Containers",
-  "version": "2026.12.5",
+  "version": "2026.12.27",
   "description": "Automatically opens tabs in either temporary or permanent containers for domain isolation.",
 
   "browser_specific_settings": {

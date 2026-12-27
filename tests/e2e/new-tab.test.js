@@ -5,7 +5,7 @@
 // The rules in tests/fixtures.js apply to every test. Each test starts with no open test
 // tabs and no containers; a test that needs a container to exist creates it.
 
-import { beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import {beforeAll, beforeEach, describe, expect, setDefaultTimeout, test} from 'bun:test';
 import {
   ADDON_ID,
   badgeText,
@@ -51,7 +51,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetAddonState(session);
-  await setRules(session, { rules: RULES, overrideRules: OVERRIDE_RULES });
+  await setRules(session, {rules: RULES, overrideRules: OVERRIDE_RULES});
 }, HOOK_TIMEOUT);
 
 test('Firefox runs with the add-on under test installed', async () => {
@@ -129,10 +129,10 @@ describe('new tab with a URL, created in the default container (no opener)', () 
       const neighbor = await openLoaded(session, uniqueUrl('default.test'));
       const url = uniqueUrl('perm-a.test');
       // Opened right before the neighbour tab
-      const originalId = await openTab(session, url, { index: neighbor.index });
+      const originalId = await openTab(session, url, {index: neighbor.index});
 
       const tab = await untilSingleTab(session, url, inContainer('Perm A'));
-      expect(tab).toMatchObject({ index: neighbor.index, windowId: neighbor.windowId, active: false });
+      expect(tab).toMatchObject({index: neighbor.index, windowId: neighbor.windowId, active: false});
       expect((await getTab(session, neighbor.id)).index).toBe(neighbor.index + 1);
       expect(await getTab(session, originalId)).toBeUndefined();
     },
@@ -140,10 +140,36 @@ describe('new tab with a URL, created in the default container (no opener)', () 
 
   test('replacement of the active tab: the replacement tab is active', async () => {
     const url = uniqueUrl('perm-a.test');
-    await openTab(session, url, { active: true });
+    await openTab(session, url, {active: true});
 
     const tab = await untilSingleTab(session, url, inContainer('Perm A'));
     expect(tab.active).toBe(true);
+  });
+});
+
+// The add-on replaced the tab (e.g. a new tab moved into its rule's container): the user's
+// later navigations in the loaded replacement tab are isolated like any others
+describe('loaded replacement tab, navigated by the user', () => {
+  let tab;
+
+  beforeEach(async () => {
+    const url = uniqueUrl('perm-a.test');
+    const filler = Array.from({length: 20000}, (_, i) => `filler-${i}.test, Filler`).join('\n');
+    await setRules(session, {rules: `${filler}\n${RULES}`, overrideRules: OVERRIDE_RULES});
+    await openTab(session, url, {active: true});
+    tab = await untilSingleTab(session, url, (t) => inContainer('Perm A')(t) && t.status === 'complete');
+  }, HOOK_TIMEOUT);
+
+  test('to a domain of another rule: moved to that permanent container', async () => {
+    const url = uniqueUrl('perm-b.test');
+    await navigateTab(session, tab.id, url);
+    await untilSingleTab(session, url, inContainer('Perm B'));
+  });
+
+  test('to an unassigned domain: moved to a temporary container', async () => {
+    const url = uniqueUrl('free-1.test');
+    await navigateTab(session, tab.id, url);
+    await untilSingleTab(session, url, inTemp);
   });
 });
 
@@ -155,35 +181,35 @@ describe('new tab created directly in a permanent container', () => {
   });
 
   test("URL matching that container's rule: the same tab stays", async () => {
-    const id = await openTab(session, uniqueUrl('perm-a.test'), { cookieStoreId: permA });
+    const id = await openTab(session, uniqueUrl('perm-a.test'), {cookieStoreId: permA});
     await expectKept(session, id, permA);
   });
 
   test('URL matching another rule: moved to that permanent container', async () => {
     const url = uniqueUrl('perm-b.test');
-    await openTab(session, url, { cookieStoreId: permA });
+    await openTab(session, url, {cookieStoreId: permA});
     await untilSingleTab(session, url, inContainer('Perm B'));
   });
 
   test('unassigned URL: moved to a temporary container', async () => {
     const url = uniqueUrl('free-1.test');
-    await openTab(session, url, { cookieStoreId: permA });
+    await openTab(session, url, {cookieStoreId: permA});
     await untilSingleTab(session, url, inTemp);
   });
 
   test('URL allowed for this container by an override rule: the same tab stays', async () => {
-    const id = await openTab(session, uniqueUrl('shared.test'), { cookieStoreId: permA });
+    const id = await openTab(session, uniqueUrl('shared.test'), {cookieStoreId: permA});
     await expectKept(session, id, permA);
   });
 
   test('URL matching an #Ignore rule: the same tab stays in the permanent container', async () => {
-    const id = await openTab(session, uniqueUrl('ignore.test'), { cookieStoreId: permA });
+    const id = await openTab(session, uniqueUrl('ignore.test'), {cookieStoreId: permA});
     await expectKept(session, id, permA);
   });
 
   test('URL matching a #Default rule: moved to the default container', async () => {
     const url = uniqueUrl('default.test');
-    await openTab(session, url, { cookieStoreId: permA });
+    await openTab(session, url, {cookieStoreId: permA});
     await untilSingleTab(session, url, (tab) => tab.cookieStoreId === DEFAULT_STORE);
   });
 });
@@ -196,13 +222,13 @@ describe('new tab created directly in a temporary container (no opener)', () => 
   });
 
   test('unassigned URL: the same tab stays in that temporary container', async () => {
-    const id = await openTab(session, uniqueUrl('free-1.test'), { cookieStoreId: tmp });
+    const id = await openTab(session, uniqueUrl('free-1.test'), {cookieStoreId: tmp});
     await expectKept(session, id, tmp);
   });
 
   test('URL matching a rule: moved to the permanent container', async () => {
     const url = uniqueUrl('perm-a.test');
-    await openTab(session, url, { cookieStoreId: tmp });
+    await openTab(session, url, {cookieStoreId: tmp});
     await untilSingleTab(session, url, inContainer('Perm A'));
   });
 });
@@ -212,7 +238,7 @@ describe('new tab created directly in a temporary container (no opener)', () => 
 describe("new tab opened from another tab (openerTabId, in the opener's container)", () => {
   /** Opens `url` the way a link in the opener tab does */
   const openFrom = (opener, url) =>
-    openTab(session, url, { cookieStoreId: opener.cookieStoreId, openerTabId: opener.id });
+    openTab(session, url, {cookieStoreId: opener.cookieStoreId, openerTabId: opener.id});
 
   describe('opener in a temporary container', () => {
     let opener;
@@ -246,7 +272,7 @@ describe("new tab opened from another tab (openerTabId, in the opener's containe
       'same-domain tab created in the default container: new temporary container, not the ' + "opener's",
       async () => {
         const url = uniqueUrl('free-1.test');
-        await openTab(session, url, { openerTabId: opener.id });
+        await openTab(session, url, {openerTabId: opener.id});
         await untilSingleTab(session, url, inOtherTemp(opener.cookieStoreId));
       },
     );
@@ -304,10 +330,10 @@ describe("new tab opened from another tab (openerTabId, in the opener's containe
 
   test('opener on perm-a.test but in a temporary container, same domain: the rule wins, Perm A', async () => {
     // Without the perm-a.test rule, the opener stays in its temporary container
-    await setRules(session, { rules: '' });
+    await setRules(session, {rules: ''});
     const tmp = await createContainer(session, 'tmp_1');
     const opener = await openLoaded(session, uniqueUrl('perm-a.test'), tmp);
-    await setRules(session, { rules: RULES, overrideRules: OVERRIDE_RULES });
+    await setRules(session, {rules: RULES, overrideRules: OVERRIDE_RULES});
 
     const url = uniqueUrl('perm-a.test');
     await openFrom(opener, url);
@@ -337,7 +363,7 @@ describe('blank new tab (New Tab page, no opener)', () => {
 
   test('in a permanent container: replaced by a blank tab in a new temporary container', async () => {
     const permA = await createContainer(session, 'Perm A');
-    const originalId = await openTab(session, undefined, { cookieStoreId: permA });
+    const originalId = await openTab(session, undefined, {cookieStoreId: permA});
 
     const tab = await untilSingleBlankTab(session, inTemp);
     expect(tab.id).not.toBe(originalId);
@@ -346,13 +372,13 @@ describe('blank new tab (New Tab page, no opener)', () => {
   test('in a temporary container that has other tabs with web pages: moved to a new temporary container', async () => {
     const tmp = await createContainer(session, 'tmp_1');
     await openLoaded(session, uniqueUrl('free-1.test'), tmp);
-    await openTab(session, undefined, { cookieStoreId: tmp });
+    await openTab(session, undefined, {cookieStoreId: tmp});
     await untilSingleBlankTab(session, inOtherTemp(tmp));
   });
 
   test('in an empty temporary container: stays', async () => {
     const tmp = await createContainer(session, 'tmp_1');
-    const id = await openTab(session, undefined, { cookieStoreId: tmp });
+    const id = await openTab(session, undefined, {cookieStoreId: tmp});
     await expectKept(session, id, tmp);
   });
 
@@ -376,7 +402,7 @@ describe('blank new tab (New Tab page, no opener)', () => {
 describe('new tab with a non-web page', () => {
   test('moz-extension:// page in a permanent container: left as it is', async () => {
     const permA = await createContainer(session, 'Perm A');
-    const id = await openTab(session, HELPER_URL, { cookieStoreId: permA });
+    const id = await openTab(session, HELPER_URL, {cookieStoreId: permA});
     await expectKept(session, id, permA);
   });
 });

@@ -1,9 +1,9 @@
-import { isTempContainerName } from '../shared/constants.js';
-import { sortRules } from '../shared/sorting.js';
-import { fetchFavicon, recordFaviconFromTab } from './favicons.js';
-import { getTabHistory, setTabHistory, synchronizedUpdateHistory, clearTabHistory } from './tabHistory.js';
-import { getDomain, getIsolationKey, getContainerForDomain, checkOverrideRules } from '../shared/containerRules.js';
-import { createTempContainer, getTempContainers, startDeletionTimer, cancelDeletionTimer } from './tempContainers.js';
+import {isTempContainerName} from '../shared/constants.js';
+import {sortRules} from '../shared/sorting.js';
+import {fetchFavicon, recordFaviconFromTab} from './favicons.js';
+import {getTabHistory, setTabHistory, synchronizedUpdateHistory, clearTabHistory} from './tabHistory.js';
+import {getDomain, getIsolationKey, getContainerForDomain, checkOverrideRules} from '../shared/containerRules.js';
+import {createTempContainer, getTempContainers, startDeletionTimer, cancelDeletionTimer} from './tempContainers.js';
 
 let DEBUG = false;
 const debugPrefix = '[AC]';
@@ -20,8 +20,11 @@ const pendingTabs = new Set();
 const tabUrls = new Map();
 // Map to store the cookieStoreId for each tab (needed for cleanup after tab removal)
 const tabCookieStoreIds = new Map();
-// Set to track tabs created by the addon
+// Set to track tabs created by the addon, until their page has loaded
 const addonCreatedTabs = new Set();
+// URLs replacement tabs were opened with (tabId -> URL), until their first page request.
+// Only that request is exempt from container checks; any later one is a new navigation.
+const addonTabUrls = new Map();
 // Map to track the last known domain per tab for the independent domain hop tracker
 const trackerTabDomains = new Map();
 // Boolean to track if domain hop tracking is active
@@ -75,7 +78,7 @@ async function recordDomainHop(fromDomain, toDomain, tabId) {
 
   try {
     // Get existing domain hops
-    const { domainHops = [] } = await browser.storage.local.get('domainHops');
+    const {domainHops = []} = await browser.storage.local.get('domainHops');
 
     const tab = await browser.tabs.get(tabId).catch(() => null);
     const container = tab?.cookieStoreId
@@ -84,7 +87,7 @@ async function recordDomainHop(fromDomain, toDomain, tabId) {
     const containerName = container && !isTempContainerName(container.name) ? container.name : null;
 
     const entry = {
-      time: new Date().toLocaleTimeString([], { hour12: false }),
+      time: new Date().toLocaleTimeString([], {hour12: false}),
       from: fromDomain || '(new tab)',
       to: toDomain,
       containerName,
@@ -93,7 +96,7 @@ async function recordDomainHop(fromDomain, toDomain, tabId) {
     domainHops.push(entry); // Append chronologically
     if (domainHops.length > 50) domainHops.shift(); // Keep last 50 entries
 
-    await browser.storage.local.set({ domainHops });
+    await browser.storage.local.set({domainHops});
     logDebug('[Domain Hop Tracker] Entry recorded:', entry);
   } catch (error) {
     console.error('[Domain Hop Tracker] Failed to write domain hop entry:', error);
@@ -105,9 +108,9 @@ async function recordDomainHop(fromDomain, toDomain, tabId) {
 // precedence in their tabs.
 async function updatePausedBadge() {
   try {
-    await browser.browserAction.setBadgeText({ text: paused ? 'off' : '' });
-    await browser.browserAction.setBadgeBackgroundColor({ color: '#FF0000' }); // Red
-    await browser.browserAction.setTitle({ title: paused ? 'Auto Containers (Paused)' : 'Auto Containers' });
+    await browser.browserAction.setBadgeText({text: paused ? 'off' : ''});
+    await browser.browserAction.setBadgeBackgroundColor({color: '#FF0000'}); // Red
+    await browser.browserAction.setTitle({title: paused ? 'Auto Containers (Paused)' : 'Auto Containers'});
   } catch (error) {
     console.error('Error updating paused badge', error);
   }
@@ -119,8 +122,8 @@ async function updateTabBadge(tabId) {
     const isExcluded = excludedTabs.has(tabId);
     if (!isExcluded) {
       // null removes the tab-specific badge, so the tab shows the global one (paused state)
-      await browser.browserAction.setBadgeText({ text: null, tabId: tabId });
-      await browser.browserAction.setBadgeBackgroundColor({ color: null, tabId: tabId });
+      await browser.browserAction.setBadgeText({text: null, tabId: tabId});
+      await browser.browserAction.setBadgeBackgroundColor({color: null, tabId: tabId});
       return;
     }
 
@@ -128,8 +131,8 @@ async function updateTabBadge(tabId) {
     const badgeText = 'EX';
     const badgeColor = isPermanent ? '#ff6b35' : '#ffd700'; // orange = permanent, gold = temporary
 
-    await browser.browserAction.setBadgeText({ text: badgeText, tabId: tabId });
-    await browser.browserAction.setBadgeBackgroundColor({ color: badgeColor, tabId: tabId });
+    await browser.browserAction.setBadgeText({text: badgeText, tabId: tabId});
+    await browser.browserAction.setBadgeBackgroundColor({color: badgeColor, tabId: tabId});
   } catch (error) {
     console.error('Error updating badge for tab', tabId, error);
   }
@@ -233,6 +236,8 @@ async function replaceTab(tab, newUrl = null, targetCookieStoreId = null) {
       windowId: windowId,
       active: tab.active,
     });
+    addonCreatedTabs.add(newTab.id);
+    addonTabUrls.set(newTab.id, targetUrl);
 
     // Transfer history to the new tab
     if (existingHistory.length > 0) {
@@ -240,7 +245,6 @@ async function replaceTab(tab, newUrl = null, targetCookieStoreId = null) {
       await setTabHistory(newTab.id, existingHistory);
     }
 
-    addonCreatedTabs.add(newTab.id);
     logDebug(`Created new tab at index: ${originalIndex}, new tab id: ${newTab.id}, container: ${cookieStoreId}`);
 
     // Remove original tab
@@ -398,9 +402,11 @@ browser.tabs.onCreated.addListener(async (tab) => {
     return;
   }
 
-  // Skip addon-created tabs to prevent infinite loops
+  // Skip addon-created tabs to prevent infinite loops. Such a tab is in pendingTabs when
+  // this event arrived before tabs.create() resolved in the add-on.
   if (addonCreatedTabs.has(tab.id)) {
     logDebug(`Tab ${tab.id} was created by addon, skipping processing`);
+    pendingTabs.delete(tab.id);
     return;
   }
 
@@ -439,7 +445,7 @@ browser.tabs.onCreated.addListener(async (tab) => {
         reason = `inherited permanent container ${tab.cookieStoreId}`;
       } else {
         // Blank tab in temp container - check if container has other tabs with domains
-        const containerTabs = await browser.tabs.query({ cookieStoreId: tab.cookieStoreId });
+        const containerTabs = await browser.tabs.query({cookieStoreId: tab.cookieStoreId});
         const tabsWithDomains = containerTabs.filter(
           (t) => t.id !== tab.id && t.url && t.url !== 'about:blank' && t.url !== 'about:newtab' && getDomain(t.url),
         );
@@ -507,7 +513,7 @@ browser.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     recordFaviconFromTab(tab.url || changeInfo.url, changeInfo.favIconUrl).catch(() => {});
   }
 
-  const filteredChangeInfo = { ...changeInfo };
+  const filteredChangeInfo = {...changeInfo};
   delete filteredChangeInfo.favIconUrl;
   logDebug(
     `onUpdated triggered - tabId: ${tabId}, index: ${tab.index}, url: ${tab.url}, changeInfo:`,
@@ -536,6 +542,14 @@ browser.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.title) {
     logDebug(`[History] Title updated for tab ${tabId}: ${changeInfo.title}`);
     await synchronizedUpdateHistory(tabId, tab.url);
+  }
+
+  // Clean up addonCreatedTabs when navigation is complete, also while the tab is processed:
+  // otherwise later navigations in the tab would not be checked
+  if (changeInfo.status === 'complete' && addonCreatedTabs.has(tabId)) {
+    logDebug(`Removing tab ${tabId} from addonCreatedTabs after navigation complete`);
+    addonCreatedTabs.delete(tabId);
+    addonTabUrls.delete(tabId);
   }
 
   if (processingTabs.has(tabId)) {
@@ -568,12 +582,6 @@ browser.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   ) {
     logDebug(`Pending blank tab ${tabId} completed loading, leaving as-is`);
     pendingTabs.delete(tabId);
-    return;
-  }
-  // Clean up addonCreatedTabs when navigation is complete
-  if (changeInfo.status === 'complete' && addonCreatedTabs.has(tabId)) {
-    logDebug(`Removing tab ${tabId} from addonCreatedTabs after navigation complete`);
-    addonCreatedTabs.delete(tabId);
   }
 });
 
@@ -637,26 +645,36 @@ browser.webNavigation.onBeforeNavigate.addListener(
       await updateTabBadge(tabId);
     }
   },
-  { url: [{ schemes: ['http', 'https'] }] },
+  {url: [{schemes: ['http', 'https']}]},
 );
 
 // Page requests (main frame) whose container was already decided. A redirect keeps the id
 // of the request it continues, so only the first request of a navigation is checked.
 const checkedRequests = new Set();
 /** @type {browser.webRequest.RequestFilter} */
-const PAGE_REQUESTS = { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] };
+const PAGE_REQUESTS = {urls: ['http://*/*', 'https://*/*'], types: ['main_frame']};
 
 // Decides the container of a page before its request is sent. When the tab has to move to
 // another container, the request is cancelled and the page opens in a replacement tab, so
 // neither the request nor the cookies of its response reach the container the tab leaves.
 browser.webRequest.onBeforeRequest.addListener(
   async (details) => {
-    const { tabId, url, requestId } = details;
+    const {tabId, url, requestId} = details;
     if (tabId < 0 || checkedRequests.has(requestId)) return {};
     checkedRequests.add(requestId);
 
     try {
-      if (paused || addonCreatedTabs.has(tabId)) return {};
+      if (paused) return {};
+
+      if (addonCreatedTabs.has(tabId)) {
+        const createdUrl = addonTabUrls.get(tabId);
+        addonTabUrls.delete(tabId);
+        if (createdUrl && sameRequestUrl(createdUrl, url)) return {}; // the add-on's own load
+        // Another page is requested before the add-on's page has loaded (e.g. a URL entered
+        // while that page is still loading): checked like any navigation
+        logDebug(`Tab ${tabId} navigated to ${url} before its replacement page loaded`);
+        addonCreatedTabs.delete(tabId);
+      }
 
       if (excludedTabs.has(tabId)) {
         logDebug(`Tab ${tabId} is excluded from domain isolation, skipping navigation handling`);
@@ -670,13 +688,13 @@ browser.webRequest.onBeforeRequest.addListener(
         // First page of a new tab (tab.url may still be about:blank at this point)
         pendingTabs.delete(tabId);
         const tab = await browser.tabs.get(tabId).catch(() => null);
-        replaced = tab ? await handleNewTab({ ...tab, url }) : false;
+        replaced = tab ? await handleNewTab({...tab, url}) : false;
       } else {
         replaced = await handleContainerChangeOnNavigation(tabId, url);
       }
 
       if (replaced) logDebug(`Cancelled request for ${url} in tab ${tabId}: page opened in a replacement tab`);
-      return replaced ? { cancel: true } : {};
+      return replaced ? {cancel: true} : {};
     } catch (error) {
       console.error(`Error deciding the container for a request in tab ${tabId}:`, error);
       return {};
@@ -685,6 +703,17 @@ browser.webRequest.onBeforeRequest.addListener(
   PAGE_REQUESTS,
   ['blocking'],
 );
+
+// Whether two URLs request the same page: requests carry no fragment (#...)
+function sameRequestUrl(a, b) {
+  try {
+    const [urlA, urlB] = [new URL(a), new URL(b)];
+    urlA.hash = urlB.hash = '';
+    return urlA.href === urlB.href;
+  } catch (e) {
+    return a === b;
+  }
+}
 
 const forgetRequest = (details) => checkedRequests.delete(details.requestId);
 browser.webRequest.onCompleted.addListener(forgetRequest, PAGE_REQUESTS);
@@ -695,6 +724,7 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
   tabUrls.delete(tabId);
   pendingTabs.delete(tabId);
   addonCreatedTabs.delete(tabId);
+  addonTabUrls.delete(tabId);
   tabProcessingCount.delete(tabId);
   trackerTabDomains.delete(tabId);
   clearTabHistory(tabId);
@@ -712,7 +742,7 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
   if (cookieStoreId) {
     const container = await browser.contextualIdentities.get(cookieStoreId).catch(() => null);
     if (container && isTempContainerName(container.name)) {
-      const tabs = await browser.tabs.query({ cookieStoreId });
+      const tabs = await browser.tabs.query({cookieStoreId});
       if (tabs.length === 0) {
         startDeletionTimer(cookieStoreId);
       }
@@ -1095,7 +1125,7 @@ browser.runtime.onMessage.addListener(async (message) => {
     } else if (message.action === 'sortRules') {
       logDebug('Processing sortRules message');
 
-      const { rules = '', overrideRules = '' } = await browser.storage.local.get(['rules', 'overrideRules']);
+      const {rules = '', overrideRules = ''} = await browser.storage.local.get(['rules', 'overrideRules']);
       const sortedRules = sortRules(rules);
       const sortedOverrides = sortRules(overrideRules, true);
 
@@ -1124,11 +1154,11 @@ browser.runtime.onMessage.addListener(async (message) => {
         logDebug(`Saved sorted rules to storage: ${Object.keys(updates).join(', ')}`);
       }
 
-      return { success: true };
+      return {success: true};
     }
   } catch (error) {
     console.error('Error handling message:', error);
-    return { success: false, error: error.message };
+    return {success: false, error: error.message};
   }
 });
 
@@ -1197,7 +1227,7 @@ browser.runtime.onMessage.addListener(async (message) => {
 
   //delete empty temporary containers
   for (const container of tempContainers) {
-    const tabs = await browser.tabs.query({ cookieStoreId: container.cookieStoreId });
+    const tabs = await browser.tabs.query({cookieStoreId: container.cookieStoreId});
     if (tabs.length === 0) {
       await browser.contextualIdentities.remove(container.cookieStoreId);
       logDebug(`Deleted empty container on startup: ${container.cookieStoreId}`);
@@ -1307,7 +1337,7 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
 
     if (targetItem && targetItem.url) {
       logDebug(`[History] Navigating tab ${tab.id} back to: ${targetItem.url}`);
-      await browser.tabs.update(tab.id, { url: targetItem.url });
+      await browser.tabs.update(tab.id, {url: targetItem.url});
     }
   }
 });

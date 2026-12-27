@@ -116,11 +116,11 @@ async function launchFirefox({ dumpio = false } = {}) {
       browser: 'firefox',
       executablePath,
       userDataDir: profileDir,
-      headless: !process.env.HEADED,
+      headless: process.env.HEADED !== '1',
       // Debugging aid: prints Firefox output, including add-on console messages
       dumpio,
       // Lets WebDriver BiDi navigate to and script moz-extension:// pages
-      env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' },
+      env: {...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1'},
       extraPrefsFirefox: {
         'privacy.userContext.enabled': true,
         // Pages may open new tabs from scripted link clicks (no popup blocker)
